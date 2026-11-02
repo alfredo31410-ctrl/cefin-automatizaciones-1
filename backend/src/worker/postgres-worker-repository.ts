@@ -1,13 +1,49 @@
 import { and, asc, eq, inArray, lte } from "drizzle-orm";
 import type { AppDatabaseClient } from "../db/client.js";
-import { automationGroups, automations, eventLogs, groups, triggers } from "../db/schema.js";
-import type { GroupRecord } from "../domain/types.js";
+import {
+  automationGroups,
+  automations,
+  deliveryAttempts,
+  eventLogs,
+  groups,
+  messagingConnections,
+  triggers,
+} from "../db/schema.js";
+import type { DeliveryAttemptRecord, GroupRecord, MessagingConnectionRecord } from "../domain/types.js";
+import type { DeliveryResultUpdate, EnsureDeliveryAttemptInput } from "../messaging/types.js";
 import type { ClaimedTrigger, DeliveryContext, WorkerRepository } from "./types.js";
 
 const PROCESSABLE_AUTOMATION_STATUSES = ["SCHEDULED", "ACTIVE"] as const;
 
 function mapGroup(row: typeof groups.$inferSelect): GroupRecord {
   return row;
+}
+
+function mapConnection(row: typeof messagingConnections.$inferSelect): MessagingConnectionRecord {
+  return {
+    ...row,
+    externalAccountId: row.externalAccountId ?? null,
+    externalDeviceId: row.externalDeviceId ?? null,
+    credentialReference: row.credentialReference ?? null,
+    metadata: row.metadata ?? null,
+  };
+}
+
+function mapAttempt(row: typeof deliveryAttempts.$inferSelect): DeliveryAttemptRecord {
+  return {
+    ...row,
+    triggerId: row.triggerId ?? null,
+    messagingConnectionId: row.messagingConnectionId ?? null,
+    providerResourceId: row.providerResourceId ?? null,
+    providerJobId: row.providerJobId ?? null,
+    rawProviderStatus: row.rawProviderStatus ?? null,
+    errorCode: row.errorCode ?? null,
+    errorMessage: row.errorMessage ?? null,
+    metadata: row.metadata ?? null,
+    acceptedAt: row.acceptedAt ?? null,
+    completedAt: row.completedAt ?? null,
+    lastCheckedAt: row.lastCheckedAt ?? null,
+  };
 }
 
 export class PostgresWorkerRepository implements WorkerRepository {
@@ -74,6 +110,17 @@ export class PostgresWorkerRepository implements WorkerRepository {
       .where(eq(automationGroups.automationId, row.automationId))
       .orderBy(asc(automationGroups.createdAt));
 
+    const connectionIds = new Set(groupRows.map(({ group }) => group.messagingConnectionId).filter((id): id is string => id !== null));
+    let messagingConnection: MessagingConnectionRecord | null = null;
+    if (connectionIds.size === 1) {
+      const connectionId = connectionIds.values().next().value;
+      if (connectionId) {
+        const [connection] = await this.db.select().from(messagingConnections)
+          .where(eq(messagingConnections.id, connectionId)).limit(1);
+        if (connection) messagingConnection = mapConnection(connection);
+      }
+    }
+
     return {
       trigger: {
         id: row.triggerId,
@@ -84,46 +131,225 @@ export class PostgresWorkerRepository implements WorkerRepository {
         attachmentMetadata: row.attachmentMetadata ?? null,
       },
       automation: { id: row.automationId, lineId: row.lineId, status: row.automationStatus },
+      messagingConnection,
       groups: groupRows.map(({ group }) => mapGroup(group)),
     };
   }
 
-  async markTriggerSent(triggerId: string, completedAt: Date): Promise<boolean> {
-    return this.completeTrigger(triggerId, "SENT", completedAt);
+  async ensureDeliveryAttempt(input: EnsureDeliveryAttemptInput): Promise<DeliveryAttemptRecord> {
+    return this.db.transaction(async (tx) => {
+      const [created] = await tx.insert(deliveryAttempts).values({
+        triggerId: input.triggerId,
+        provider: input.provider,
+        messagingConnectionId: input.messagingConnectionId,
+        attempt: input.attempt,
+        idempotencyKey: input.idempotencyKey,
+        createdAt: input.createdAt,
+        updatedAt: input.createdAt,
+      }).onConflictDoNothing({ target: deliveryAttempts.idempotencyKey }).returning();
+
+      if (created) {
+        const [context] = await tx.select({
+          lineId: automations.lineId,
+          automationId: automations.id,
+        }).from(triggers).innerJoin(automations, eq(automations.id, triggers.automationId))
+          .where(eq(triggers.id, input.triggerId)).limit(1);
+        if (!context) throw new Error("DELIVERY_CONTEXT_MISSING");
+        await tx.insert(eventLogs).values({
+          lineId: context.lineId,
+          automationId: context.automationId,
+          event: "DELIVERY_CREATED",
+          description: "Se creó un intento lógico de entrega.",
+          metadata: {
+            triggerId: input.triggerId,
+            deliveryAttemptId: created.id,
+            provider: input.provider,
+            attempt: input.attempt,
+          },
+          createdAt: input.createdAt,
+        });
+        return mapAttempt(created);
+      }
+
+      const [existing] = await tx.select().from(deliveryAttempts)
+        .where(eq(deliveryAttempts.idempotencyKey, input.idempotencyKey)).limit(1);
+      if (!existing) throw new Error("DELIVERY_ATTEMPT_LOOKUP_FAILED");
+      return mapAttempt(existing);
+    });
   }
 
-  async markTriggerFailed(triggerId: string, completedAt: Date, failureCode: string): Promise<boolean> {
-    return this.completeTrigger(triggerId, "FAILED", completedAt, failureCode);
+  async beginDeliveryAttempt(attemptId: string, startedAt: Date): Promise<boolean> {
+    const [updated] = await this.db.update(deliveryAttempts).set({
+      status: "SUBMITTING",
+      updatedAt: startedAt,
+    }).where(and(
+      eq(deliveryAttempts.id, attemptId),
+      eq(deliveryAttempts.status, "CREATED"),
+    )).returning({ id: deliveryAttempts.id });
+    return Boolean(updated);
   }
 
-  private async completeTrigger(
+  async recordDeliveryPending(
+    attemptId: string,
+    status: "ACCEPTED" | "PENDING",
+    update: DeliveryResultUpdate,
+    recordedAt: Date,
+  ): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const [attempt] = await tx.update(deliveryAttempts).set({
+        status,
+        providerResourceId: update.providerResourceId,
+        providerJobId: update.providerJobId,
+        rawProviderStatus: update.rawProviderStatus,
+        errorCode: update.errorCode,
+        metadata: update.metadata,
+        ...(status === "ACCEPTED" ? { acceptedAt: recordedAt } : {}),
+        lastCheckedAt: recordedAt,
+        updatedAt: recordedAt,
+      }).where(and(
+        eq(deliveryAttempts.id, attemptId),
+        inArray(deliveryAttempts.status, ["SUBMITTING", "ACCEPTED", "PENDING"]),
+      )).returning({ triggerId: deliveryAttempts.triggerId });
+      if (!attempt?.triggerId) throw new Error("DELIVERY_TRIGGER_MISSING");
+      await this.insertDeliveryEvent(tx, attempt.triggerId, {
+        event: status === "ACCEPTED" ? "DELIVERY_ACCEPTED" : "DELIVERY_PENDING",
+        description: status === "ACCEPTED"
+          ? "El provider aceptó la operación de entrega."
+          : "La operación de entrega continúa pendiente en el provider.",
+        attemptId,
+        update,
+        createdAt: recordedAt,
+      });
+    });
+  }
+
+  async completeDelivery(
+    attemptId: string,
     triggerId: string,
-    status: "SENT" | "FAILED",
+    update: DeliveryResultUpdate,
     completedAt: Date,
-    failureCode?: string,
   ): Promise<boolean> {
     return this.db.transaction(async (tx) => {
-      const [updated] = await tx.update(triggers).set({ status, updatedAt: completedAt }).where(and(
+      const [updatedTrigger] = await tx.update(triggers).set({ status: "SENT", updatedAt: completedAt }).where(and(
         eq(triggers.id, triggerId),
         eq(triggers.status, "PROCESSING"),
-      )).returning({ automationId: triggers.automationId });
-      if (!updated) return false;
+      )).returning({ id: triggers.id });
+      if (!updatedTrigger) return false;
 
-      const [automation] = await tx.select({ lineId: automations.lineId }).from(automations)
-        .where(eq(automations.id, updated.automationId)).limit(1);
-      if (!automation) throw new Error("AUTOMATION_CONTEXT_MISSING");
-
-      await tx.insert(eventLogs).values({
-        lineId: automation.lineId,
-        automationId: updated.automationId,
-        event: status === "SENT" ? "TRIGGER_SENT" : "TRIGGER_FAILED",
-        description: status === "SENT"
-          ? "El disparo fue procesado correctamente por MockMessagingProvider. No se envió ningún mensaje real."
-          : "El disparo no pudo ser procesado por MockMessagingProvider.",
-        metadata: { triggerId, ...(failureCode ? { failureCode } : {}) },
+      const [updatedAttempt] = await tx.update(deliveryAttempts).set({
+        status: "COMPLETED",
+        providerResourceId: update.providerResourceId,
+        providerJobId: update.providerJobId,
+        rawProviderStatus: update.rawProviderStatus,
+        metadata: update.metadata,
+        completedAt,
+        lastCheckedAt: completedAt,
+        updatedAt: completedAt,
+      }).where(and(
+        eq(deliveryAttempts.id, attemptId),
+        eq(deliveryAttempts.triggerId, triggerId),
+        inArray(deliveryAttempts.status, ["SUBMITTING", "ACCEPTED", "PENDING"]),
+      )).returning({ id: deliveryAttempts.id });
+      if (!updatedAttempt) throw new Error("DELIVERY_ATTEMPT_NOT_PROCESSABLE");
+      await this.insertDeliveryEvent(tx, triggerId, {
+        event: "DELIVERY_COMPLETED",
+        description: "La operación de entrega fue completada por el provider activo.",
+        attemptId,
+        update,
         createdAt: completedAt,
       });
       return true;
+    });
+  }
+
+  async failDelivery(
+    attemptId: string,
+    triggerId: string,
+    update: DeliveryResultUpdate,
+    completedAt: Date,
+  ): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const [updatedTrigger] = await tx.update(triggers).set({ status: "FAILED", updatedAt: completedAt }).where(and(
+        eq(triggers.id, triggerId),
+        eq(triggers.status, "PROCESSING"),
+      )).returning({ id: triggers.id });
+      if (!updatedTrigger) return false;
+
+      const [updatedAttempt] = await tx.update(deliveryAttempts).set({
+        status: "FAILED",
+        providerResourceId: update.providerResourceId,
+        providerJobId: update.providerJobId,
+        rawProviderStatus: update.rawProviderStatus,
+        errorCode: update.errorCode ?? "DELIVERY_FAILED",
+        errorMessage: update.errorMessage,
+        metadata: update.metadata,
+        completedAt,
+        lastCheckedAt: completedAt,
+        updatedAt: completedAt,
+      }).where(and(
+        eq(deliveryAttempts.id, attemptId),
+        eq(deliveryAttempts.triggerId, triggerId),
+        inArray(deliveryAttempts.status, ["CREATED", "SUBMITTING", "ACCEPTED", "PENDING"]),
+      )).returning({ id: deliveryAttempts.id });
+      if (!updatedAttempt) throw new Error("DELIVERY_ATTEMPT_NOT_PROCESSABLE");
+      await this.insertDeliveryEvent(tx, triggerId, {
+        event: "DELIVERY_FAILED",
+        description: "La operación de entrega falló de forma controlada.",
+        attemptId,
+        update,
+        createdAt: completedAt,
+      });
+      return true;
+    });
+  }
+
+  async failClaimedTrigger(triggerId: string, failureCode: string, completedAt: Date): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const [updated] = await tx.update(triggers).set({ status: "FAILED", updatedAt: completedAt }).where(and(
+        eq(triggers.id, triggerId),
+        eq(triggers.status, "PROCESSING"),
+      )).returning({ id: triggers.id });
+      if (!updated) return false;
+      await this.insertDeliveryEvent(tx, triggerId, {
+        event: "DELIVERY_FAILED",
+        description: "El disparo no pudo preparar una operación de entrega válida.",
+        attemptId: "unavailable",
+        update: { errorCode: failureCode },
+        createdAt: completedAt,
+      });
+      return true;
+    });
+  }
+
+  private async insertDeliveryEvent(
+    tx: Parameters<Parameters<AppDatabaseClient["transaction"]>[0]>[0],
+    triggerId: string,
+    input: {
+      event: string;
+      description: string;
+      attemptId: string;
+      update: DeliveryResultUpdate;
+      createdAt: Date;
+    },
+  ): Promise<void> {
+    const [context] = await tx.select({ lineId: automations.lineId, automationId: automations.id })
+      .from(triggers).innerJoin(automations, eq(automations.id, triggers.automationId))
+      .where(eq(triggers.id, triggerId)).limit(1);
+    if (!context) throw new Error("AUTOMATION_CONTEXT_MISSING");
+    await tx.insert(eventLogs).values({
+      lineId: context.lineId,
+      automationId: context.automationId,
+      event: input.event,
+      description: input.description,
+      metadata: {
+        triggerId,
+        deliveryAttemptId: input.attemptId,
+        providerResourceId: input.update.providerResourceId,
+        providerJobId: input.update.providerJobId,
+        rawProviderStatus: input.update.rawProviderStatus,
+        errorCode: input.update.errorCode,
+      },
+      createdAt: input.createdAt,
     });
   }
 }

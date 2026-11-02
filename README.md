@@ -1,8 +1,8 @@
 # CEFIN Automatizaciones
 
-Aplicación interna multilínea para crear, revisar y procesar de forma simulada secuencias programadas. V2.2 incorpora un Worker independiente sobre PostgreSQL.
+Aplicación interna multilínea para crear, revisar y procesar de forma simulada secuencias programadas. V3.1 prepara el dominio de mensajería y entrega sin habilitar envíos reales.
 
-> Esta versión no envía mensajes reales. El Worker usa exclusivamente `MockMessagingProvider`; no integra Funnelchat ni WhatsApp.
+> Esta versión no envía mensajes reales. El Worker usa exclusivamente `MockMessagingProvider`; la preparación read-only de Funnelchat no tiene un transporte de red concreto ni se ejecuta automáticamente.
 
 ## Arquitectura
 
@@ -78,25 +78,29 @@ El Worker nunca incluye una URL de producción por defecto. No lo ejecutes local
 
 En macOS/Linux usa `cp` en lugar de `Copy-Item`. El frontend abre en `http://localhost:3000` y la API en `http://localhost:3001`.
 
-No existe fallback silencioso a JSON. Si la API falla, la interfaz muestra un error. `JsonAppRepository` y los datos demo se conservan como legado explícito; ninguno es la fuente de datos del frontend productivo. `MockMessagingProvider` continúa siendo el único provider de mensajería y nunca realiza I/O externo.
+No existe fallback silencioso a JSON. Si la API falla, la interfaz muestra un error. `JsonAppRepository` y los datos demo se conservan como legado explícito; ninguno es la fuente de datos del frontend productivo. El contrato de mensajería legado del frontend fue eliminado para mantener un único contrato productivo en el backend. `MockMessagingProvider` continúa siendo el único provider de envío y nunca realiza I/O externo.
 
-## Worker V2.2
+## Worker y delivery V3.1
 
 El Worker es un proceso Node.js independiente de Fastify. Consulta periódicamente PostgreSQL y procesa únicamente triggers `PENDING` cuyo `scheduled_at <= now()` y cuya automatización está `ACTIVE` o `SCHEDULED`.
 
 ```text
-PENDING → PROCESSING → SENT
-                     ↘ FAILED
+Trigger:         PENDING → PROCESSING ───────────────→ SENT / FAILED
+DeliveryAttempt:           CREATED → SUBMITTING → ACCEPTED / PENDING
+                                                   └→ COMPLETED / FAILED
 ```
 
 - La reclamación ocurre en una transacción con `SELECT … FOR UPDATE SKIP LOCKED` y cambio inmediato a `PROCESSING`.
 - `TRIGGER_CLAIMED` se registra en la misma transacción de reclamación.
 - Solo después del claim se cargan y validan automatización, grupos y metadata del adjunto.
 - Los grupos deben existir, estar activos y pertenecer a la línea de la automatización.
+- Cada operación lógica crea un `DeliveryAttempt` con clave estable `trigger + provider + attempt`; PostgreSQL impide duplicados por esa clave.
+- Una aceptación asíncrona deja el trigger en `PROCESSING`; solo una entrega `COMPLETED` lo cambia a `SENT`.
+- Los identificadores y estados libres del provider se conservan fuera del catálogo interno mediante `rawProviderStatus` y metadata acotada.
 - El provider mock es determinista. La simulación forzada de fallo solo se inyecta desde pruebas.
-- Un fallo individual marca el trigger `FAILED`, registra `TRIGGER_FAILED` y no detiene los demás trabajos.
+- Un fallo individual marca la entrega y el trigger como `FAILED`, registra un evento neutral `DELIVERY_FAILED` y no detiene los demás trabajos.
 - `CANCELLED`, `SENT` y `FAILED` nunca se reclaman automáticamente. V2.2 no implementa retries.
-- `updated_at` guarda el instante en que un trigger entra a `PROCESSING`. Una fase futura podrá recuperar trabajos atascados usando ese dato; V2.2 no los recupera automáticamente para evitar dobles entregas ambiguas.
+- No hay retry ni recuperación automática de trabajos atascados. Un intento que ya no está en `CREATED` no vuelve a invocar al provider automáticamente.
 
 El Worker compara valores `Date` contra columnas PostgreSQL `timestamptz`. La UI convierte `America/Mexico_City` a un ISO con offset antes de enviarlo; el contenedor no hace comparaciones con strings locales.
 
@@ -137,13 +141,13 @@ No se requiere `SESSION_SECRET`: la sesión no contiene datos firmados en el cli
 
 ## Migraciones y primer administrador
 
-Las migraciones nunca se ejecutan al iniciar la API. La migración `0001_medical_network.sql` agrega solamente `sessions` y debe aplicarse manualmente después de revisar el código:
+Las migraciones nunca se ejecutan al iniciar la API. `0000` y `0001` permanecen sin cambios. V3.1 agrega una migración aditiva nueva para `messaging_connections`, identidad externa de grupos y `delivery_attempts`; debe revisarse y aplicarse manualmente en una fase posterior:
 
 ```powershell
 npm --prefix backend run db:migrate
 ```
 
-No modifica la migración `0000`, no borra datos y no requiere volver a ejecutar el seed V2.1A.
+La migración V3.1 no borra grupos existentes, no requiere volver a ejecutar el seed V2.1A y no ha sido aplicada a Railway por este cambio.
 
 Después de aplicar `0001`, crea o actualiza explícitamente el primer administrador con variables temporales seguras:
 
@@ -211,7 +215,16 @@ NODE_ENV=production
 
 La referencia exacta de `DATABASE_URL` puede variar según el nombre del servicio PostgreSQL en Railway; debe apuntar al mismo PostgreSQL privado que usa la API. El Worker no necesita dominio público, puerto, CORS, `APP_ORIGIN` ni variables de sesión.
 
-V2.2 no requiere migración nueva: `trigger_status`, `scheduled_at timestamptz`, `updated_at` y el índice `triggers_pending_schedule_idx` ya existen. No se ejecutan migraciones ni seed al iniciar API o Worker.
+V3.1 sí requiere su migración aditiva antes de desplegar el código. No se ejecutan migraciones ni seed al iniciar API o Worker.
+
+## Funnelchat read-only preparado
+
+- `MessagingConnection` vincula una línea con provider, dispositivo/cuenta externos y una referencia opaca a credenciales server-side. No almacena tokens MCP en texto plano.
+- Los grupos conservan por conexión el ID numérico, UID y dispositivo de Funnelchat. Una ausencia en una sincronización marca el grupo inactivo/stale; nunca lo elimina físicamente.
+- `FunnelchatTransport.listGroups()` es el límite read-only. Un futuro adaptador MCP o Private API FC-1993 puede implementarlo sin cambiar Worker, dominio, UI ni `DeliveryAttempt`.
+- No existe adaptador real configurado, endpoint de sincronización público ni llamada automática. Las pruebas usan fakes sin red.
+- La opción oficial mantenible a evaluar para el adaptador remoto es `@modelcontextprotocol/client` v2 y su transporte Streamable HTTP. No se instala hasta confirmar el transporte y autenticación exactos del servidor Funnelchat.
+- La futura salida por Funnelchat será inicialmente solo texto. `attachmentMetadata` se conserva, pero uploads, audio, video e imágenes quedan fuera de V3.1.
 
 ## Calidad
 
@@ -234,10 +247,10 @@ npm --prefix backend run build
 
 La integración PostgreSQL se habilita únicamente con `TEST_DATABASE_URL`; se omite sin esa variable para no conectarse accidentalmente a infraestructura externa. Incluye una prueba concurrente de reclamación real y limpia sus fixtures al finalizar.
 
-## Límites deliberados de V2.2
+## Límites deliberados de V3.1
 
-- No hay Funnelchat, WhatsApp, WhatsApp Web ni otro provider real.
+- No hay provider real activo, conexión MCP/Private API, escritura Funnelchat, envío WhatsApp ni uploads.
 - No hay reintentos automáticos ni recuperación automática de `PROCESSING` atascados.
 - Los adjuntos conservan solo `attachmentMetadata`; no hay storage.
 - No hay OAuth, JWT en `localStorage`, IA, n8n, Supabase ni Tráfico OS.
-- La migración `0001` y la creación del primer administrador son pasos manuales de despliegue.
+- La migración V3.1 y cualquier sincronización real son pasos manuales futuros, posteriores a revisión.

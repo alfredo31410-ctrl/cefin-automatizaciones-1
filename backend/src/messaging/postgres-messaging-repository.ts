@@ -1,0 +1,141 @@
+import { asc, eq, inArray } from "drizzle-orm";
+import type { AppDatabaseClient } from "../db/client.js";
+import { eventLogs, groups, messagingConnections } from "../db/schema.js";
+import type { MessagingConnectionRecord } from "../domain/types.js";
+import type {
+  CreateMessagingConnectionInput,
+  FunnelchatGroupSnapshot,
+  GroupSyncSummary,
+  MessagingRepository,
+} from "./types.js";
+
+function mapConnection(row: typeof messagingConnections.$inferSelect): MessagingConnectionRecord {
+  return {
+    ...row,
+    externalAccountId: row.externalAccountId ?? null,
+    externalDeviceId: row.externalDeviceId ?? null,
+    credentialReference: row.credentialReference ?? null,
+    metadata: row.metadata ?? null,
+  };
+}
+
+function providerStatus(value: string | number | null): string | null {
+  return value === null ? null : String(value);
+}
+
+export class PostgresMessagingRepository implements MessagingRepository {
+  constructor(private readonly db: AppDatabaseClient) {}
+
+  async createConnection(input: CreateMessagingConnectionInput): Promise<MessagingConnectionRecord> {
+    const row = await this.db.transaction(async (tx) => {
+      const [created] = await tx.insert(messagingConnections).values({
+        lineId: input.lineId,
+        provider: input.provider ?? "FUNNELCHAT",
+        externalAccountId: input.externalAccountId ?? null,
+        externalDeviceId: input.externalDeviceId ?? null,
+        connectionType: input.connectionType,
+        status: input.status ?? "ACTIVE",
+        credentialReference: input.credentialReference ?? null,
+        metadata: input.metadata ?? null,
+      }).returning();
+      if (!created) throw new Error("MESSAGING_CONNECTION_CREATE_FAILED");
+
+      await tx.insert(eventLogs).values({
+        lineId: input.lineId,
+        event: "MESSAGING_CONNECTION_CREATED",
+        description: "Se registró una conexión de mensajería para la línea.",
+        metadata: { connectionId: created.id, provider: created.provider, status: created.status },
+      });
+      return created;
+    });
+    return mapConnection(row);
+  }
+
+  async getConnection(id: string): Promise<MessagingConnectionRecord | null> {
+    const [row] = await this.db.select().from(messagingConnections).where(eq(messagingConnections.id, id)).limit(1);
+    return row ? mapConnection(row) : null;
+  }
+
+  async listConnections(lineId: string): Promise<MessagingConnectionRecord[]> {
+    const rows = await this.db.select().from(messagingConnections)
+      .where(eq(messagingConnections.lineId, lineId)).orderBy(asc(messagingConnections.createdAt));
+    return rows.map(mapConnection);
+  }
+
+  async syncFunnelchatGroups(
+    connection: MessagingConnectionRecord,
+    remoteGroups: FunnelchatGroupSnapshot[],
+    syncedAt: Date,
+  ): Promise<GroupSyncSummary> {
+    return this.db.transaction(async (tx) => {
+      const current = await tx.select({
+        id: groups.id,
+        providerGroupId: groups.providerGroupId,
+        providerGroupUid: groups.providerGroupUid,
+      })
+        .from(groups).where(eq(groups.messagingConnectionId, connection.id));
+      const currentByProviderId = new Map(current.map((group) => [group.providerGroupId, group]));
+      const currentByProviderUid = new Map(current.map((group) => [group.providerGroupUid, group]));
+      const seenGroupIds = new Set<string>();
+      let created = 0;
+      let updated = 0;
+
+      const uniqueRemoteGroups = [...new Map(remoteGroups.map((group) => [String(group.id), group])).values()];
+      for (const remote of uniqueRemoteGroups) {
+        const numericId = String(remote.id);
+        const values = {
+          lineId: connection.lineId,
+          name: remote.name,
+          externalId: numericId,
+          active: true,
+          messagingConnectionId: connection.id,
+          providerGroupId: numericId,
+          providerGroupUid: remote.uid,
+          providerDeviceId: String(remote.deviceId),
+          providerType: remote.type,
+          providerStatus: providerStatus(remote.status),
+          providerIsApi: remote.isApi,
+          providerOrigin: providerStatus(remote.origin),
+          providerMetadata: null,
+          lastSyncedAt: syncedAt,
+          staleAt: null,
+          updatedAt: syncedAt,
+        };
+        const existingById = currentByProviderId.get(numericId);
+        const existingByUid = currentByProviderUid.get(remote.uid);
+        if (existingById && existingByUid && existingById.id !== existingByUid.id) {
+          throw new Error("FUNNELCHAT_GROUP_IDENTITY_CONFLICT");
+        }
+        const existing = existingById ?? existingByUid;
+        if (existing) {
+          await tx.update(groups).set(values).where(eq(groups.id, existing.id));
+          seenGroupIds.add(existing.id);
+          updated += 1;
+        } else {
+          const [inserted] = await tx.insert(groups).values(values).returning({ id: groups.id });
+          if (!inserted) throw new Error("FUNNELCHAT_GROUP_CREATE_FAILED");
+          seenGroupIds.add(inserted.id);
+          created += 1;
+        }
+      }
+
+      const staleIds = current
+        .filter(({ id }) => !seenGroupIds.has(id))
+        .map(({ id }) => id);
+      if (staleIds.length > 0) {
+        await tx.update(groups).set({ active: false, staleAt: syncedAt, updatedAt: syncedAt })
+          .where(inArray(groups.id, staleIds));
+      }
+
+      const summary = { created, updated, stale: staleIds.length, total: uniqueRemoteGroups.length };
+      await tx.insert(eventLogs).values({
+        lineId: connection.lineId,
+        event: "FUNNELCHAT_GROUPS_SYNCED",
+        description: "Se sincronizó el directorio de grupos mediante transporte read-only.",
+        metadata: { connectionId: connection.id, ...summary },
+        createdAt: syncedAt,
+      });
+      return summary;
+    });
+  }
+}

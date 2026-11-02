@@ -1,4 +1,11 @@
-import type { AutomationStatus, GroupRecord, TriggerStatus } from "../domain/types.js";
+import type {
+  AutomationStatus,
+  DeliveryAttemptRecord,
+  GroupRecord,
+  MessagingConnectionRecord,
+  TriggerStatus,
+} from "../domain/types.js";
+import type { DeliveryResultUpdate, EnsureDeliveryAttemptInput } from "../messaging/types.js";
 
 export interface ClaimedTrigger {
   id: string;
@@ -20,12 +27,32 @@ export interface DeliveryContext {
     lineId: string;
     status: AutomationStatus;
   };
+  messagingConnection: MessagingConnectionRecord | null;
   groups: GroupRecord[];
 }
 
 export interface WorkerRepository {
   claimDueTriggers(limit: number, now: Date): Promise<ClaimedTrigger[]>;
   getDeliveryContext(triggerId: string): Promise<DeliveryContext | null>;
-  markTriggerSent(triggerId: string, completedAt: Date): Promise<boolean>;
-  markTriggerFailed(triggerId: string, completedAt: Date, failureCode: string): Promise<boolean>;
+  ensureDeliveryAttempt(input: EnsureDeliveryAttemptInput): Promise<DeliveryAttemptRecord>;
+  beginDeliveryAttempt(attemptId: string, startedAt: Date): Promise<boolean>;
+  recordDeliveryPending(
+    attemptId: string,
+    status: "ACCEPTED" | "PENDING",
+    update: DeliveryResultUpdate,
+    recordedAt: Date,
+  ): Promise<void>;
+  completeDelivery(
+    attemptId: string,
+    triggerId: string,
+    update: DeliveryResultUpdate,
+    completedAt: Date,
+  ): Promise<boolean>;
+  failDelivery(
+    attemptId: string,
+    triggerId: string,
+    update: DeliveryResultUpdate,
+    completedAt: Date,
+  ): Promise<boolean>;
+  failClaimedTrigger(triggerId: string, failureCode: string, completedAt: Date): Promise<boolean>;
 }

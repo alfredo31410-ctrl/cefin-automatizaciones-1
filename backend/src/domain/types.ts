@@ -7,6 +7,15 @@ export type AutomationStatus = (typeof AUTOMATION_STATUSES)[number];
 export const TRIGGER_STATUSES = ["PENDING", "PROCESSING", "SENT", "FAILED", "CANCELLED"] as const;
 export type TriggerStatus = (typeof TRIGGER_STATUSES)[number];
 
+export const MESSAGING_CONNECTION_STATUSES = ["ACTIVE", "INACTIVE", "ERROR"] as const;
+export type MessagingConnectionStatus = (typeof MESSAGING_CONNECTION_STATUSES)[number];
+
+export const MESSAGING_CONNECTION_TYPES = ["QR", "CLOUD_API", "OTHER"] as const;
+export type MessagingConnectionType = (typeof MESSAGING_CONNECTION_TYPES)[number];
+
+export const DELIVERY_STATUSES = ["CREATED", "SUBMITTING", "ACCEPTED", "PENDING", "COMPLETED", "FAILED"] as const;
+export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+
 export const USER_LINE_ROLES = ["ADMIN", "OPERATOR", "VIEWER"] as const;
 export type UserLineRole = (typeof USER_LINE_ROLES)[number];
 
@@ -54,6 +63,31 @@ export interface GroupRecord {
   externalId: string | null;
   memberCount: number | null;
   active: boolean;
+  messagingConnectionId: string | null;
+  providerGroupId: string | null;
+  providerGroupUid: string | null;
+  providerDeviceId: string | null;
+  providerType: string | null;
+  providerStatus: string | null;
+  providerIsApi: boolean | null;
+  providerOrigin: string | null;
+  providerMetadata: Record<string, unknown> | null;
+  lastSyncedAt: Date | null;
+  staleAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface MessagingConnectionRecord {
+  id: string;
+  lineId: string;
+  provider: string;
+  externalAccountId: string | null;
+  externalDeviceId: string | null;
+  connectionType: MessagingConnectionType;
+  status: MessagingConnectionStatus;
+  credentialReference: string | null;
+  metadata: Record<string, unknown> | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -94,6 +128,27 @@ export interface EventLogRecord {
   description: string;
   metadata: Record<string, unknown> | null;
   createdAt: Date;
+}
+
+export interface DeliveryAttemptRecord {
+  id: string;
+  triggerId: string | null;
+  provider: string;
+  messagingConnectionId: string | null;
+  providerResourceId: string | null;
+  providerJobId: string | null;
+  status: DeliveryStatus;
+  attempt: number;
+  idempotencyKey: string;
+  rawProviderStatus: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  metadata: Record<string, unknown> | null;
+  createdAt: Date;
+  updatedAt: Date;
+  acceptedAt: Date | null;
+  completedAt: Date | null;
+  lastCheckedAt: Date | null;
 }
 
 export interface LineWrite {

@@ -44,8 +44,8 @@ export class InMemoryAppRepository implements AppRepository, AuthRepository {
       { id: FIXTURE_IDS.lineB, name: "EBIA", slug: "ebia", active: true, createdAt: now, updatedAt: now },
     ];
     this.groups = [
-      { id: FIXTURE_IDS.groupA, lineId: FIXTURE_IDS.lineA, name: "Grupo A", externalId: null, memberCount: 10, active: true, createdAt: now, updatedAt: now },
-      { id: FIXTURE_IDS.groupB, lineId: FIXTURE_IDS.lineB, name: "Grupo B", externalId: null, memberCount: 20, active: true, createdAt: now, updatedAt: now },
+      { id: FIXTURE_IDS.groupA, lineId: FIXTURE_IDS.lineA, name: "Grupo A", externalId: null, memberCount: 10, active: true, messagingConnectionId: null, providerGroupId: null, providerGroupUid: null, providerDeviceId: null, providerType: null, providerStatus: null, providerIsApi: null, providerOrigin: null, providerMetadata: null, lastSyncedAt: null, staleAt: null, createdAt: now, updatedAt: now },
+      { id: FIXTURE_IDS.groupB, lineId: FIXTURE_IDS.lineB, name: "Grupo B", externalId: null, memberCount: 20, active: true, messagingConnectionId: null, providerGroupId: null, providerGroupUid: null, providerDeviceId: null, providerType: null, providerStatus: null, providerIsApi: null, providerOrigin: null, providerMetadata: null, lastSyncedAt: null, staleAt: null, createdAt: now, updatedAt: now },
     ];
     this.users = [
       { id: FIXTURE_IDS.admin, email: "admin@example.com", name: "Admin", passwordHash: "admin-hash", active: true, createdAt: now, updatedAt: now },

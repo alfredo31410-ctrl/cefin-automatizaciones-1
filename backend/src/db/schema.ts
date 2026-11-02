@@ -15,7 +15,15 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
-import { AUTOMATION_STATUSES, AUTOMATION_TYPES, TRIGGER_STATUSES, USER_LINE_ROLES } from "../domain/types.js";
+import {
+  AUTOMATION_STATUSES,
+  AUTOMATION_TYPES,
+  type DeliveryStatus,
+  type MessagingConnectionStatus,
+  type MessagingConnectionType,
+  TRIGGER_STATUSES,
+  USER_LINE_ROLES,
+} from "../domain/types.js";
 
 const timestamps = {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -57,6 +65,23 @@ export const lines = pgTable("lines", {
   ...timestamps,
 }, (table) => [check("lines_name_not_blank", sql`length(trim(${table.name})) > 0`)]);
 
+export const messagingConnections = pgTable("messaging_connections", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  lineId: uuid("line_id").notNull().references(() => lines.id, { onDelete: "restrict" }),
+  provider: varchar("provider", { length: 50 }).notNull().default("FUNNELCHAT"),
+  externalAccountId: varchar("external_account_id", { length: 255 }),
+  externalDeviceId: varchar("external_device_id", { length: 255 }),
+  connectionType: varchar("connection_type", { length: 50 }).$type<MessagingConnectionType>().notNull(),
+  status: varchar("status", { length: 50 }).$type<MessagingConnectionStatus>().notNull().default("ACTIVE"),
+  credentialReference: varchar("credential_reference", { length: 255 }),
+  metadata: jsonb("metadata").$type<Record<string, unknown>>(),
+  ...timestamps,
+}, (table) => [
+  unique("messaging_connections_line_provider_device_unique").on(table.lineId, table.provider, table.externalDeviceId),
+  index("messaging_connections_line_id_idx").on(table.lineId),
+  index("messaging_connections_status_idx").on(table.status),
+]);
+
 export const userLines = pgTable("user_lines", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   lineId: uuid("line_id").notNull().references(() => lines.id, { onDelete: "cascade" }),
@@ -74,10 +99,24 @@ export const groups = pgTable("groups", {
   externalId: varchar("external_id", { length: 255 }),
   memberCount: integer("member_count"),
   active: boolean("active").notNull().default(true),
+  messagingConnectionId: uuid("messaging_connection_id").references(() => messagingConnections.id, { onDelete: "set null" }),
+  providerGroupId: varchar("provider_group_id", { length: 255 }),
+  providerGroupUid: varchar("provider_group_uid", { length: 255 }),
+  providerDeviceId: varchar("provider_device_id", { length: 255 }),
+  providerType: varchar("provider_type", { length: 100 }),
+  providerStatus: varchar("provider_status", { length: 100 }),
+  providerIsApi: boolean("provider_is_api"),
+  providerOrigin: varchar("provider_origin", { length: 100 }),
+  providerMetadata: jsonb("provider_metadata").$type<Record<string, unknown>>(),
+  lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+  staleAt: timestamp("stale_at", { withTimezone: true }),
   ...timestamps,
 }, (table) => [
   unique("groups_id_line_id_unique").on(table.id, table.lineId),
+  unique("groups_connection_provider_id_unique").on(table.messagingConnectionId, table.providerGroupId),
+  unique("groups_connection_provider_uid_unique").on(table.messagingConnectionId, table.providerGroupUid),
   index("groups_line_id_idx").on(table.lineId),
+  index("groups_messaging_connection_id_idx").on(table.messagingConnectionId),
   check("groups_name_not_blank", sql`length(trim(${table.name})) > 0`),
   check("groups_member_count_non_negative", sql`${table.memberCount} is null or ${table.memberCount} >= 0`),
 ]);
@@ -129,6 +168,32 @@ export const triggers = pgTable("triggers", {
   index("triggers_scheduled_at_idx").on(table.scheduledAt),
   index("triggers_pending_schedule_idx").on(table.status, table.scheduledAt),
   check("triggers_content_not_blank", sql`length(trim(${table.content})) > 0`),
+]);
+
+export const deliveryAttempts = pgTable("delivery_attempts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  triggerId: uuid("trigger_id").references(() => triggers.id, { onDelete: "set null" }),
+  provider: varchar("provider", { length: 50 }).notNull(),
+  messagingConnectionId: uuid("messaging_connection_id").references(() => messagingConnections.id, { onDelete: "set null" }),
+  providerResourceId: varchar("provider_resource_id", { length: 255 }),
+  providerJobId: varchar("provider_job_id", { length: 255 }),
+  status: varchar("status", { length: 50 }).$type<DeliveryStatus>().notNull().default("CREATED"),
+  attempt: integer("attempt").notNull().default(1),
+  idempotencyKey: varchar("idempotency_key", { length: 255 }).notNull().unique(),
+  rawProviderStatus: varchar("raw_provider_status", { length: 100 }),
+  errorCode: varchar("error_code", { length: 100 }),
+  errorMessage: text("error_message"),
+  metadata: jsonb("metadata").$type<Record<string, unknown>>(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+}, (table) => [
+  index("delivery_attempts_trigger_id_idx").on(table.triggerId),
+  index("delivery_attempts_connection_id_idx").on(table.messagingConnectionId),
+  index("delivery_attempts_status_idx").on(table.status),
+  check("delivery_attempts_attempt_positive", sql`${table.attempt} > 0`),
 ]);
 
 export const eventLogs = pgTable("event_logs", {
