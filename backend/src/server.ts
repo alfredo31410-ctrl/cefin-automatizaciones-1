@@ -1,19 +1,52 @@
 import { buildApp } from "./app.js";
-import { parseAllowedOrigins, readEnvironment, useSecureSessionCookie } from "./config/env.js";
+import { parseAllowedIssuers, parseAllowedOrigins, readEnvironment, useSecureSessionCookie } from "./config/env.js";
 import { createDatabaseConnection } from "./db/client.js";
+import { McpClientFactory } from "./mcp/client-factory.js";
+import { McpEncryption } from "./mcp/encryption.js";
+import { McpOAuthService } from "./mcp/oauth-service.js";
+import { PostgresMcpOAuthRepository } from "./mcp/postgres-oauth-repository.js";
+import { PostgresRefreshCoordinator } from "./mcp/refresh-coordinator.js";
 import { PostgresAppRepository } from "./repositories/postgres-app-repository.js";
 
 async function main(): Promise<void> {
   const environment = readEnvironment();
   const connection = createDatabaseConnection(environment.DATABASE_URL);
+  const allowedOrigins = parseAllowedOrigins(environment.APP_ORIGIN);
+  const frontendOrigin = allowedOrigins[0] ?? "http://localhost:3000";
+  let mcpOAuth;
+  if (environment.FUNNELCHAT_MCP_ENABLED) {
+    const repository = new PostgresMcpOAuthRepository(connection.db);
+    const encryption = McpEncryption.fromBase64(environment.MCP_CREDENTIALS_ENCRYPTION_KEY!);
+    const clientFactory = new McpClientFactory({
+      endpoint: new URL(environment.FUNNELCHAT_MCP_URL!),
+      connectTimeoutMs: environment.MCP_CONNECT_TIMEOUT_MS,
+      requestTimeoutMs: environment.MCP_REQUEST_TIMEOUT_MS,
+      refreshCoordinator: new PostgresRefreshCoordinator(connection.pool),
+    });
+    mcpOAuth = {
+      controller: new McpOAuthService({
+        repository,
+        encryption,
+        clientFactory,
+        redirectUrl: environment.FUNNELCHAT_OAUTH_CALLBACK_URL!,
+        clientName: environment.FUNNELCHAT_OAUTH_CLIENT_NAME,
+        clientMetadataUrl: environment.FUNNELCHAT_OAUTH_CLIENT_METADATA_URL || undefined,
+        stateTtlSeconds: environment.MCP_OAUTH_STATE_TTL_SECONDS,
+        allowedIssuers: parseAllowedIssuers(environment.MCP_OAUTH_ALLOWED_ISSUERS),
+      }),
+      successRedirectUrl: new URL("/settings/integrations?funnelchat=authorized", frontendOrigin).toString(),
+      errorRedirectUrl: new URL("/settings/integrations?funnelchat=error", frontendOrigin).toString(),
+    };
+  }
   const app = await buildApp({
     repository: new PostgresAppRepository(connection.db),
     healthCheck: connection.healthCheck,
-    allowedOrigins: parseAllowedOrigins(environment.APP_ORIGIN),
+    allowedOrigins,
     sessionTtlHours: environment.SESSION_TTL_HOURS,
     secureCookie: useSecureSessionCookie(environment),
     logger: true,
     onClose: connection.close,
+    mcpOAuth,
   });
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {

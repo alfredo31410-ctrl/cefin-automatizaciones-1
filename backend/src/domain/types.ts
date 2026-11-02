@@ -10,6 +10,9 @@ export type TriggerStatus = (typeof TRIGGER_STATUSES)[number];
 export const MESSAGING_CONNECTION_STATUSES = ["ACTIVE", "INACTIVE", "ERROR"] as const;
 export type MessagingConnectionStatus = (typeof MESSAGING_CONNECTION_STATUSES)[number];
 
+export const MCP_AUTHORIZATION_STATUSES = ["UNAUTHORIZED", "AUTHORIZING", "AUTHORIZED", "REAUTH_REQUIRED", "REVOKED", "ERROR"] as const;
+export type McpAuthorizationStatus = (typeof MCP_AUTHORIZATION_STATUSES)[number];
+
 export const MESSAGING_CONNECTION_TYPES = ["QR", "CLOUD_API", "OTHER"] as const;
 export type MessagingConnectionType = (typeof MESSAGING_CONNECTION_TYPES)[number];
 
@@ -86,6 +89,7 @@ export interface MessagingConnectionRecord {
   externalDeviceId: string | null;
   connectionType: MessagingConnectionType;
   status: MessagingConnectionStatus;
+  authorizationStatus: McpAuthorizationStatus;
   credentialReference: string | null;
   metadata: Record<string, unknown> | null;
   createdAt: Date;

@@ -19,6 +19,7 @@ import {
   AUTOMATION_STATUSES,
   AUTOMATION_TYPES,
   type DeliveryStatus,
+  type McpAuthorizationStatus,
   type MessagingConnectionStatus,
   type MessagingConnectionType,
   TRIGGER_STATUSES,
@@ -73,6 +74,7 @@ export const messagingConnections = pgTable("messaging_connections", {
   externalDeviceId: varchar("external_device_id", { length: 255 }),
   connectionType: varchar("connection_type", { length: 50 }).$type<MessagingConnectionType>().notNull(),
   status: varchar("status", { length: 50 }).$type<MessagingConnectionStatus>().notNull().default("ACTIVE"),
+  authorizationStatus: varchar("authorization_status", { length: 50 }).$type<McpAuthorizationStatus>().notNull().default("UNAUTHORIZED"),
   credentialReference: varchar("credential_reference", { length: 255 }),
   metadata: jsonb("metadata").$type<Record<string, unknown>>(),
   ...timestamps,
@@ -80,6 +82,44 @@ export const messagingConnections = pgTable("messaging_connections", {
   unique("messaging_connections_line_provider_device_unique").on(table.lineId, table.provider, table.externalDeviceId),
   index("messaging_connections_line_id_idx").on(table.lineId),
   index("messaging_connections_status_idx").on(table.status),
+  index("messaging_connections_authorization_status_idx").on(table.authorizationStatus),
+  index("messaging_connections_credential_reference_idx").on(table.credentialReference),
+]);
+
+export const mcpCredentials = pgTable("mcp_credentials", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  provider: varchar("provider", { length: 50 }).notNull(),
+  encryptedPayload: text("encrypted_payload").notNull(),
+  encryptionIv: varchar("encryption_iv", { length: 64 }).notNull(),
+  authTag: varchar("auth_tag", { length: 64 }).notNull(),
+  encryptionKeyVersion: integer("encryption_key_version").notNull().default(1),
+  version: integer("version").notNull().default(1),
+  ...timestamps,
+}, (table) => [
+  index("mcp_credentials_provider_idx").on(table.provider),
+  check("mcp_credentials_key_version_positive", sql`${table.encryptionKeyVersion} > 0`),
+  check("mcp_credentials_version_positive", sql`${table.version} > 0`),
+]);
+
+export const oauthAuthorizationFlows = pgTable("oauth_authorization_flows", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  messagingConnectionId: uuid("messaging_connection_id").notNull().references(() => messagingConnections.id, { onDelete: "cascade" }),
+  initiatedByUserId: uuid("initiated_by_user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+  stateHash: varchar("state_hash", { length: 64 }).notNull().unique(),
+  encryptedPayload: text("encrypted_payload").notNull(),
+  encryptionIv: varchar("encryption_iv", { length: 64 }).notNull(),
+  authTag: varchar("auth_tag", { length: 64 }).notNull(),
+  encryptionKeyVersion: integer("encryption_key_version").notNull().default(1),
+  issuer: varchar("issuer", { length: 2048 }),
+  redirectUri: varchar("redirect_uri", { length: 2048 }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  index("oauth_authorization_flows_connection_idx").on(table.messagingConnectionId),
+  index("oauth_authorization_flows_expires_at_idx").on(table.expiresAt),
+  check("oauth_authorization_flows_key_version_positive", sql`${table.encryptionKeyVersion} > 0`),
 ]);
 
 export const userLines = pgTable("user_lines", {

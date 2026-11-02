@@ -1,8 +1,8 @@
 # CEFIN Automatizaciones
 
-Aplicación interna multilínea para crear, revisar y procesar de forma simulada secuencias programadas. V3.1 prepara el dominio de mensajería y entrega sin habilitar envíos reales.
+Aplicación interna multilínea para crear, revisar y procesar de forma simulada secuencias programadas. V3.2A agrega la infraestructura OAuth/MCP headless sin habilitar Funnelchat ni envíos reales.
 
-> Esta versión no envía mensajes reales. El Worker usa exclusivamente `MockMessagingProvider`; la preparación read-only de Funnelchat no tiene un transporte de red concreto ni se ejecuta automáticamente.
+> Esta versión no envía mensajes reales. El Worker usa exclusivamente `MockMessagingProvider`; el cliente MCP solo puede activarse explícitamente en la API y permanece deshabilitado por defecto.
 
 ## Arquitectura
 
@@ -125,6 +125,16 @@ SESSION_TTL_HOURS=8
 SESSION_COOKIE_SECURE=false
 WORKER_POLL_INTERVAL_MS=5000
 WORKER_BATCH_SIZE=10
+FUNNELCHAT_MCP_URL=
+FUNNELCHAT_MCP_ENABLED=false
+FUNNELCHAT_OAUTH_CALLBACK_URL=
+FUNNELCHAT_OAUTH_CLIENT_NAME=CEFIN Automatizaciones
+FUNNELCHAT_OAUTH_CLIENT_METADATA_URL=
+MCP_CREDENTIALS_ENCRYPTION_KEY=
+MCP_OAUTH_STATE_TTL_SECONDS=600
+MCP_CONNECT_TIMEOUT_MS=15000
+MCP_REQUEST_TIMEOUT_MS=30000
+MCP_OAUTH_ALLOWED_ISSUERS=
 ```
 
 En Railway:
@@ -136,18 +146,21 @@ En Railway:
 - `SESSION_COOKIE_SECURE` es opcional. En producción ya se activa por defecto; no debe forzarse a `false`.
 - `WORKER_POLL_INTERVAL_MS`: espera entre ciclos del Worker; 5000 ms por defecto, mínimo 1000.
 - `WORKER_BATCH_SIZE`: máximo de triggers reclamados por ciclo; 10 por defecto.
+- `FUNNELCHAT_MCP_ENABLED`: debe continuar en `false` hasta la prueba OAuth controlada.
+- `MCP_CREDENTIALS_ENCRYPTION_KEY`: clave base64 de 32 bytes, server-side y nunca versionada.
+- Los tokens OAuth y el PKCE verifier se guardan cifrados; ninguna variable MCP es necesaria para el Worker en V3.2A.
 
 No se requiere `SESSION_SECRET`: la sesión no contiene datos firmados en el cliente; usa un token opaco aleatorio cuyo hash vive en PostgreSQL.
 
 ## Migraciones y primer administrador
 
-Las migraciones nunca se ejecutan al iniciar la API. `0000` y `0001` permanecen sin cambios. V3.1 agrega una migración aditiva nueva para `messaging_connections`, identidad externa de grupos y `delivery_attempts`; debe revisarse y aplicarse manualmente en una fase posterior:
+Las migraciones nunca se ejecutan al iniciar la API. `0000`, `0001` y `0002` permanecen sin cambios; `0002` ya fue aplicada y verificada en producción. V3.2A genera `0003`, que debe revisarse y aplicarse manualmente en una fase posterior:
 
 ```powershell
 npm --prefix backend run db:migrate
 ```
 
-La migración V3.1 no borra grupos existentes, no requiere volver a ejecutar el seed V2.1A y no ha sido aplicada a Railway por este cambio.
+La migración V3.2A `0003` agrega únicamente almacenamiento cifrado OAuth, flujos temporales y estado de autorización. No borra datos, no requiere volver a ejecutar el seed y no ha sido aplicada a Railway por este cambio.
 
 Después de aplicar `0001`, crea o actualiza explícitamente el primer administrador con variables temporales seguras:
 
@@ -170,6 +183,7 @@ GET  /health
 POST /api/v1/auth/login
 POST /api/v1/auth/logout
 GET  /api/v1/auth/me
+GET  /api/v1/integrations/funnelchat/oauth/callback
 ```
 
 Protegidos:
@@ -189,6 +203,8 @@ POST   /api/v1/automations/:id/pause
 POST   /api/v1/automations/:id/resume
 POST   /api/v1/automations/:id/cancel
 POST   /api/v1/automations/:id/triggers/:triggerId/simulate
+POST   /api/v1/integrations/funnelchat/oauth/start
+POST   /api/v1/integrations/funnelchat/oauth/revoke
 ```
 
 Crear, editar, duplicar, pausar, reactivar y cancelar se persiste en PostgreSQL y genera eventos con el usuario actuante. La simulación de un trigger solo cambia su estado; no entrega mensajes.
@@ -215,15 +231,19 @@ NODE_ENV=production
 
 La referencia exacta de `DATABASE_URL` puede variar según el nombre del servicio PostgreSQL en Railway; debe apuntar al mismo PostgreSQL privado que usa la API. El Worker no necesita dominio público, puerto, CORS, `APP_ORIGIN` ni variables de sesión.
 
-V3.1 sí requiere su migración aditiva antes de desplegar el código. No se ejecutan migraciones ni seed al iniciar API o Worker.
+V3.2A requiere aplicar manualmente `0003` antes de habilitar sus rutas en Railway. No se ejecutan migraciones ni seed al iniciar API o Worker.
 
-## Funnelchat read-only preparado
+## Funnelchat OAuth/MCP preparado
 
 - `MessagingConnection` vincula una línea con provider, dispositivo/cuenta externos y una referencia opaca a credenciales server-side. No almacena tokens MCP en texto plano.
 - Los grupos conservan por conexión el ID numérico, UID y dispositivo de Funnelchat. Una ausencia en una sincronización marca el grupo inactivo/stale; nunca lo elimina físicamente.
 - `FunnelchatTransport.listGroups()` es el límite read-only. Un futuro adaptador MCP o Private API FC-1993 puede implementarlo sin cambiar Worker, dominio, UI ni `DeliveryAttempt`.
 - No existe adaptador real configurado, endpoint de sincronización público ni llamada automática. Las pruebas usan fakes sin red.
-- La opción oficial mantenible a evaluar para el adaptador remoto es `@modelcontextprotocol/client` v2 y su transporte Streamable HTTP. No se instala hasta confirmar el transporte y autenticación exactos del servidor Funnelchat.
+- El SDK oficial `@modelcontextprotocol/client` está fijado exactamente en `2.4.0`; usa Streamable HTTP y negociación de versión `auto`.
+- `OAuthClientProvider` persiste discovery, client registration y tokens en envelopes AES-256-GCM. `state` se almacena como SHA-256, PKCE se cifra y cada flujo tiene TTL y uso único.
+- El callback acepta solo parámetros OAuth conocidos, valida issuer y redirige a destinos fijos. Nunca devuelve tokens al frontend.
+- La allowlist MCP contiene únicamente `check_account_health` y `list_groups`; las tools de escritura se bloquean antes de invocar el SDK.
+- Las pruebas de PRM, metadata, DCR, CIMD, PKCE, refresh y Streamable HTTP usan servidores simulados mediante `fetch` inyectado y cero red externa.
 - La futura salida por Funnelchat será inicialmente solo texto. `attachmentMetadata` se conserva, pero uploads, audio, video e imágenes quedan fuera de V3.1.
 
 ## Calidad
@@ -247,10 +267,10 @@ npm --prefix backend run build
 
 La integración PostgreSQL se habilita únicamente con `TEST_DATABASE_URL`; se omite sin esa variable para no conectarse accidentalmente a infraestructura externa. Incluye una prueba concurrente de reclamación real y limpia sus fixtures al finalizar.
 
-## Límites deliberados de V3.1
+## Límites deliberados de V3.2A
 
-- No hay provider real activo, conexión MCP/Private API, escritura Funnelchat, envío WhatsApp ni uploads.
+- No hay provider real activo en el Worker, autorización Funnelchat ejecutada, escritura Funnelchat, envío WhatsApp ni uploads.
 - No hay reintentos automáticos ni recuperación automática de `PROCESSING` atascados.
 - Los adjuntos conservan solo `attachmentMetadata`; no hay storage.
-- No hay OAuth, JWT en `localStorage`, IA, n8n, Supabase ni Tráfico OS.
-- La migración V3.1 y cualquier sincronización real son pasos manuales futuros, posteriores a revisión.
+- No hay tokens en frontend o `localStorage`, IA, n8n, Supabase ni Tráfico OS.
+- La migración `0003`, la configuración Railway y cualquier autorización/sincronización real son pasos manuales futuros, posteriores a revisión.

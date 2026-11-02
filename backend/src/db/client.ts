@@ -6,6 +6,7 @@ export type AppDatabaseClient = NodePgDatabase<typeof schema>;
 
 export interface DatabaseConnection {
   db: AppDatabaseClient;
+  pool: Pool;
   healthCheck: () => Promise<void>;
   close: () => Promise<void>;
 }
@@ -20,6 +21,7 @@ export function createDatabaseConnection(connectionString: string): DatabaseConn
 
   return {
     db: drizzle(pool, { schema }),
+    pool,
     healthCheck: async () => {
       await pool.query("select 1");
     },

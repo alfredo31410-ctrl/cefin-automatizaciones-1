@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import type { PasswordHasher } from "../src/auth/password.js";
+import type { McpOAuthController } from "../src/mcp/oauth-service.js";
 import { FIXTURE_IDS, InMemoryAppRepository } from "./support/in-memory-repository.js";
 
 let app: FastifyInstance | undefined;
@@ -24,6 +25,82 @@ afterEach(async () => {
 });
 
 describe("HTTP API", () => {
+  it("protege start/revoke con ADMIN y mantiene el callback OAuth público y fijo", async () => {
+    const calls: string[] = [];
+    const controller: McpOAuthController = {
+      start: async (connectionId, userId) => {
+        calls.push(`start:${connectionId}:${userId}`);
+        return { authorizationUrl: "https://auth.test/authorize?state=public-state" };
+      },
+      callback: async (params) => {
+        calls.push(`callback:${params.get("state")}`);
+        return "success";
+      },
+      revoke: async (connectionId, userId) => { calls.push(`revoke:${connectionId}:${userId}`); },
+    };
+    app = await buildApp({
+      repository: new InMemoryAppRepository(),
+      healthCheck: async () => undefined,
+      allowedOrigins: [],
+      passwordHasher,
+      mcpOAuth: {
+        controller,
+        successRedirectUrl: "http://localhost:3000/settings/integrations?funnelchat=authorized",
+        errorRedirectUrl: "http://localhost:3000/settings/integrations?funnelchat=error",
+      },
+    });
+    const adminCookie = await loginCookie(app);
+    const operatorCookie = await loginCookie(app, "operator@example.com", "operator");
+    const connectionId = "30000000-0000-4000-8000-000000000001";
+
+    const forbidden = await app.inject({ method: "POST", url: "/api/v1/integrations/funnelchat/oauth/start", headers: { cookie: operatorCookie }, payload: { connectionId } });
+    expect(forbidden.statusCode).toBe(403);
+
+    const started = await app.inject({ method: "POST", url: "/api/v1/integrations/funnelchat/oauth/start", headers: { cookie: adminCookie }, payload: { connectionId } });
+    expect(started.statusCode).toBe(200);
+    expect(started.json()).toEqual({ data: { authorizationUrl: "https://auth.test/authorize?state=public-state" } });
+    expect(started.body).not.toContain("access_token");
+    expect(started.body).not.toContain("refresh_token");
+
+    const callback = await app.inject({ method: "GET", url: "/api/v1/integrations/funnelchat/oauth/callback?code=code&state=public-state&iss=https%3A%2F%2Fauth.test" });
+    expect(callback.statusCode).toBe(302);
+    expect(callback.headers.location).toBe("http://localhost:3000/settings/integrations?funnelchat=authorized");
+
+    const revoked = await app.inject({ method: "POST", url: "/api/v1/integrations/funnelchat/oauth/revoke", headers: { cookie: adminCookie }, payload: { connectionId } });
+    expect(revoked.statusCode).toBe(200);
+    expect(revoked.json()).toEqual({ data: { connectionId, authorizationStatus: "REVOKED", remoteRevocation: false } });
+    expect(calls).toEqual([
+      `start:${connectionId}:${FIXTURE_IDS.admin}`,
+      "callback:public-state",
+      `revoke:${connectionId}:${FIXTURE_IDS.admin}`,
+    ]);
+  });
+
+  it("rechaza parámetros OAuth inesperados sin filtrar query ni invocar el controller", async () => {
+    let called = false;
+    const controller: McpOAuthController = {
+      start: async () => ({ authorizationUrl: "https://auth.test/authorize" }),
+      callback: async () => { called = true; return "success"; },
+      revoke: async () => undefined,
+    };
+    app = await buildApp({
+      repository: new InMemoryAppRepository(),
+      healthCheck: async () => undefined,
+      allowedOrigins: [],
+      passwordHasher,
+      mcpOAuth: { controller, successRedirectUrl: "http://localhost/success", errorRedirectUrl: "http://localhost/error" },
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/v1/integrations/funnelchat/oauth/callback?code=secret-code&state=state&unexpected=token-secret",
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.body).not.toContain("secret-code");
+    expect(response.body).not.toContain("token-secret");
+    expect(called).toBe(false);
+  });
+
   it("reporta API y base conectadas", async () => {
     app = await buildApp({ repository: new InMemoryAppRepository(), healthCheck: async () => undefined, allowedOrigins: ["http://localhost:3000"], passwordHasher });
     const response = await app.inject({ method: "GET", url: "/health" });

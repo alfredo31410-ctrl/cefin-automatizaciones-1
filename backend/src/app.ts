@@ -7,6 +7,11 @@ import type { PasswordHasher } from "./auth/password.js";
 import { SESSION_COOKIE_NAME } from "./auth/session.js";
 import { AppError } from "./domain/errors.js";
 import { registerAuthRoutes } from "./http/auth-routes.js";
+import {
+  registerProtectedMcpOAuthRoutes,
+  registerPublicMcpOAuthRoutes,
+  type McpOAuthRouteOptions,
+} from "./http/mcp-oauth-routes.js";
 import { registerApiRoutes } from "./http/routes.js";
 import type { AppRepository } from "./repositories/app-repository.js";
 import type { AuthRepository } from "./repositories/auth-repository.js";
@@ -20,6 +25,7 @@ interface BuildAppOptions {
   passwordHasher?: PasswordHasher;
   logger?: boolean;
   onClose?: () => Promise<void>;
+  mcpOAuth?: McpOAuthRouteOptions;
 }
 
 function publicClientError(statusCode: number) {
@@ -106,6 +112,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       secureCookie: options.secureCookie ?? false,
       sessionTtlHours,
     });
+    if (options.mcpOAuth) registerPublicMcpOAuthRoutes(api, options.mcpOAuth);
 
     await api.register((protectedApi, _pluginOptions, done) => {
       protectedApi.decorateRequest("auth");
@@ -113,6 +120,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         request.auth = await authService.authenticate(request.cookies[SESSION_COOKIE_NAME]);
       });
       registerApiRoutes(protectedApi, options.repository);
+      if (options.mcpOAuth) registerProtectedMcpOAuthRoutes(protectedApi, options.mcpOAuth);
       done();
     });
   }, { prefix: "/api/v1" });

@@ -36,6 +36,7 @@ class InMemoryMessagingRepository implements MessagingRepository {
       externalDeviceId: input.externalDeviceId ?? null,
       connectionType: input.connectionType,
       status: input.status ?? "ACTIVE",
+      authorizationStatus: "UNAUTHORIZED",
       credentialReference: input.credentialReference ?? null,
       metadata: input.metadata ?? null,
       createdAt: NOW,

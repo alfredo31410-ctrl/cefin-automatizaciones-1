@@ -9,6 +9,21 @@ const environmentSchema = z.object({
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(24 * 30).default(8),
   SESSION_COOKIE_SECURE: z.enum(["true", "false"]).optional(),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  FUNNELCHAT_MCP_URL: z.string().trim().url().optional().or(z.literal("")),
+  FUNNELCHAT_MCP_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  FUNNELCHAT_OAUTH_CALLBACK_URL: z.string().trim().url().optional().or(z.literal("")),
+  FUNNELCHAT_OAUTH_CLIENT_NAME: z.string().trim().min(1).default("CEFIN Automatizaciones"),
+  FUNNELCHAT_OAUTH_CLIENT_METADATA_URL: z.string().trim().url().optional().or(z.literal("")),
+  MCP_CREDENTIALS_ENCRYPTION_KEY: z.string().trim().optional().or(z.literal("")),
+  MCP_OAUTH_STATE_TTL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(600),
+  MCP_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
+  MCP_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
+  MCP_OAUTH_ALLOWED_ISSUERS: z.string().trim().default(""),
+}).superRefine((value, context) => {
+  if (!value.FUNNELCHAT_MCP_ENABLED) return;
+  for (const key of ["FUNNELCHAT_MCP_URL", "FUNNELCHAT_OAUTH_CALLBACK_URL", "MCP_CREDENTIALS_ENCRYPTION_KEY"] as const) {
+    if (!value[key]) context.addIssue({ code: "custom", path: [key], message: `${key} es obligatoria cuando Funnelchat MCP está habilitado` });
+  }
 });
 
 const workerEnvironmentSchema = z.object({
@@ -47,4 +62,8 @@ export function useSecureSessionCookie(environment: Environment): boolean {
 
 export function parseAllowedOrigins(value: string): string[] {
   return value.split(",").map((origin) => origin.trim()).filter(Boolean);
+}
+
+export function parseAllowedIssuers(value: string): Set<string> {
+  return new Set(value.split(",").map((issuer) => issuer.trim()).filter(Boolean));
 }
