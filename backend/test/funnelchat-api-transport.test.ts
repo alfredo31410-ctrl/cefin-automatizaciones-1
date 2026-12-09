@@ -12,10 +12,21 @@ async function* groups() {
     is_api: false,
     origin: "whatsapp",
   };
+
+  yield {
+    id: 13,
+    uid: "120363000000000002@g.us",
+    name: "Otro grupo",
+    device_id: 8,
+    type: "GROUP",
+    status: "active",
+    is_api: false,
+    origin: "whatsapp",
+  };
 }
 
 describe("FunnelchatApiTransport", () => {
-  it("lista y normaliza grupos sin exponer operaciones de escritura", async () => {
+  it("lista y normaliza solo los grupos del dispositivo de la conexión", async () => {
     const client = {
       groups: {
         list: () => groups(),
@@ -67,7 +78,7 @@ describe("FunnelchatApiTransport", () => {
       transport.listGroups({
         connectionId: "connection-1",
         externalAccountId: null,
-        externalDeviceId: null,
+        externalDeviceId: "7",
         credentialReference: null,
       }),
     ).rejects.toThrow("FUNNELCHAT_INVALID_GROUP_RESPONSE");

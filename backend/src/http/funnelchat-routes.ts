@@ -2,13 +2,16 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireGlobalAdmin } from "../auth/authorization.js";
 import type { FunnelchatGroupSyncService } from "../messaging/funnelchat/group-sync-service.js";
+import { parseRequest } from "./validation.js";
 
-const paramsSchema = z.object({
-  connectionId: z.string().uuid(),
-}).strict();
+const paramsSchema = z
+  .object({
+    connectionId: z.string().uuid(),
+  })
+  .strict();
 
 export interface FunnelchatRoutesOptions {
-  syncService: FunnelchatGroupSyncService;
+  syncService: Pick<FunnelchatGroupSyncService, "sync">;
 }
 
 export function registerFunnelchatRoutes(
@@ -28,8 +31,8 @@ export function registerFunnelchatRoutes(
     async (request) => {
       requireGlobalAdmin(request.auth.user);
 
-      const params = paramsSchema.parse(request.params);
-      const summary = await options.syncService.sync(params.connectionId);
+      const { connectionId } = parseRequest(paramsSchema, request.params);
+      const summary = await options.syncService.sync(connectionId);
 
       return { data: summary };
     },

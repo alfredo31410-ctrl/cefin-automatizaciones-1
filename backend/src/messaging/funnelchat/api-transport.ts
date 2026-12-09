@@ -35,24 +35,33 @@ export class FunnelchatApiTransport implements FunnelchatTransport {
 
   constructor(private readonly client: FunnelchatReadonlyClient) {}
 
-async listGroups(
-  _connection: FunnelchatConnectionReference,
-): Promise<FunnelchatGroupSnapshot[]> {
-  void _connection;
+  async listGroups(
+    connection: FunnelchatConnectionReference,
+  ): Promise<FunnelchatGroupSnapshot[]> {
+    const expectedDeviceId = connection.externalDeviceId?.trim();
 
-  const groups: FunnelchatGroupSnapshot[] = [];
+    if (!expectedDeviceId || !/^[1-9]\d*$/u.test(expectedDeviceId)) {
+      throw new Error("FUNNELCHAT_DEVICE_ID_REQUIRED");
+    }
+
+    const groups: FunnelchatGroupSnapshot[] = [];
 
     for await (const group of this.client.groups.list()) {
       const deviceId = group.device_id ?? group.deviceId;
 
       if (
-        typeof group.id !== "number" ||
+        !Number.isSafeInteger(group.id) ||
+        group.id <= 0 ||
         typeof group.uid !== "string" ||
+        group.uid.trim().length === 0 ||
         typeof group.name !== "string" ||
-        typeof deviceId !== "number"
+        typeof deviceId !== "number" ||
+        !Number.isSafeInteger(deviceId) ||
+        deviceId <= 0
       ) {
         throw new Error("FUNNELCHAT_INVALID_GROUP_RESPONSE");
       }
+      if (String(deviceId) !== expectedDeviceId) continue;
 
       groups.push({
         id: group.id,
