@@ -15,6 +15,8 @@ import {
 import { registerApiRoutes } from "./http/routes.js";
 import type { AppRepository } from "./repositories/app-repository.js";
 import type { AuthRepository } from "./repositories/auth-repository.js";
+import { registerFunnelchatRoutes } from "./http/funnelchat-routes.js";
+import type { FunnelchatGroupSyncService } from "./messaging/funnelchat/group-sync-service.js";
 
 interface BuildAppOptions {
   repository: AppRepository & AuthRepository;
@@ -26,6 +28,9 @@ interface BuildAppOptions {
   logger?: boolean;
   onClose?: () => Promise<void>;
   mcpOAuth?: McpOAuthRouteOptions;
+  funnelchat?: {
+  syncService: FunnelchatGroupSyncService;
+};
 }
 
 function publicClientError(statusCode: number) {
@@ -121,6 +126,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       });
       registerApiRoutes(protectedApi, options.repository);
       if (options.mcpOAuth) registerProtectedMcpOAuthRoutes(protectedApi, options.mcpOAuth);
+      if (options.funnelchat) {
+  registerFunnelchatRoutes(protectedApi, options.funnelchat);
+}
       done();
     });
   }, { prefix: "/api/v1" });
