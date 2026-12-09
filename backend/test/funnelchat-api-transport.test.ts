@@ -3,10 +3,10 @@ import { FunnelchatApiTransport } from "../src/messaging/funnelchat/api-transpor
 
 async function* groups() {
   yield {
-    id: 12,
+    id: "grp_cefin_qa",
     uid: "120363000000000001@g.us",
     name: "CEFIN QA",
-    device_id: 7,
+    deviceId: "dev_cefin_qa",
     type: "GROUP",
     status: "active",
     is_api: false,
@@ -14,10 +14,10 @@ async function* groups() {
   };
 
   yield {
-    id: 13,
+    id: "grp_otro_grupo",
     uid: "120363000000000002@g.us",
     name: "Otro grupo",
-    device_id: 8,
+    deviceId: "dev_otro_grupo",
     type: "GROUP",
     status: "active",
     is_api: false,
@@ -38,16 +38,16 @@ describe("FunnelchatApiTransport", () => {
     const result = await transport.listGroups({
       connectionId: "connection-1",
       externalAccountId: null,
-      externalDeviceId: "7",
+      externalDeviceId: "dev_cefin_qa",
       credentialReference: "credential-1",
     });
 
     expect(result).toEqual([
       {
-        id: 12,
+        id: "grp_cefin_qa",
         uid: "120363000000000001@g.us",
         name: "CEFIN QA",
-        deviceId: 7,
+        deviceId: "dev_cefin_qa",
         type: "GROUP",
         status: "active",
         isApi: false,
@@ -62,9 +62,10 @@ describe("FunnelchatApiTransport", () => {
   it("rechaza respuestas de grupo incompletas", async () => {
     async function* invalidGroups() {
       yield {
-        id: 12,
+        id: "grp_invalido",
         uid: "missing-device",
         name: "Grupo inválido",
+        deviceId: null,
       };
     }
 
@@ -78,7 +79,7 @@ describe("FunnelchatApiTransport", () => {
       transport.listGroups({
         connectionId: "connection-1",
         externalAccountId: null,
-        externalDeviceId: "7",
+        externalDeviceId: "dev_cefin_qa",
         credentialReference: null,
       }),
     ).rejects.toThrow("FUNNELCHAT_INVALID_GROUP_RESPONSE");

@@ -5,17 +5,16 @@ import type {
 } from "./transport.js";
 
 export interface FunnelchatReadonlyGroup {
-  id: number;
+  id: string | number | null;
   uid: string;
   name: string;
-  device_id?: number;
-  deviceId?: number;
+  device_id?: string | number | null;
+  deviceId?: string | number | null;
   type?: string | null;
   status?: string | number | null;
-  is_api?: boolean;
-  isApi?: boolean;
+  is_api?: unknown;
+  isApi?: unknown;
   origin?: string | number | null;
-  [key: string]: unknown;
 }
 
 export interface FunnelchatReadonlyClient {
@@ -24,12 +23,19 @@ export interface FunnelchatReadonlyClient {
   };
 }
 
-/**
- * Adaptador exclusivamente read-only.
- *
- * No expone métodos de envío, creación, actualización ni eliminación.
- * El cliente debe construirse fuera de esta clase con la API key server-side.
- */
+function normalizeExternalId(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value.trim() || undefined;
+  }
+
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+    return String(value);
+  }
+
+  return undefined;
+}
+
+/** Adaptador de solo lectura para listar grupos de Funnelchat. */
 export class FunnelchatApiTransport implements FunnelchatTransport {
   public readonly provider = "FUNNELCHAT";
 
@@ -38,43 +44,44 @@ export class FunnelchatApiTransport implements FunnelchatTransport {
   async listGroups(
     connection: FunnelchatConnectionReference,
   ): Promise<FunnelchatGroupSnapshot[]> {
-    const expectedDeviceId = connection.externalDeviceId?.trim();
+    const expectedDeviceId = normalizeExternalId(connection.externalDeviceId);
 
-    if (!expectedDeviceId || !/^[1-9]\d*$/u.test(expectedDeviceId)) {
+    if (!expectedDeviceId) {
       throw new Error("FUNNELCHAT_DEVICE_ID_REQUIRED");
     }
 
     const groups: FunnelchatGroupSnapshot[] = [];
 
     for await (const group of this.client.groups.list()) {
-      const deviceId = group.device_id ?? group.deviceId;
+      const deviceId = normalizeExternalId(group.deviceId ?? group.device_id);
+
+      if (!deviceId) {
+        throw new Error("FUNNELCHAT_INVALID_GROUP_RESPONSE");
+      }
+
+      if (deviceId !== expectedDeviceId) continue;
+
+      const id = normalizeExternalId(group.id);
 
       if (
-        !Number.isSafeInteger(group.id) ||
-        group.id <= 0 ||
+        !id ||
         typeof group.uid !== "string" ||
         group.uid.trim().length === 0 ||
-        typeof group.name !== "string" ||
-        typeof deviceId !== "number" ||
-        !Number.isSafeInteger(deviceId) ||
-        deviceId <= 0
+        typeof group.name !== "string"
       ) {
         throw new Error("FUNNELCHAT_INVALID_GROUP_RESPONSE");
       }
-      if (String(deviceId) !== expectedDeviceId) continue;
 
       groups.push({
-        id: group.id,
+        id,
         uid: group.uid,
         name: group.name,
         deviceId,
         type: group.type ?? null,
         status: group.status ?? null,
-        isApi: group.is_api ?? group.isApi ?? false,
+        isApi: (group.isApi ?? group.is_api) === true,
         origin: group.origin ?? null,
-        metadata: {
-          source: "funnelchat-api",
-        },
+        metadata: { source: "funnelchat-api" },
       });
     }
 
