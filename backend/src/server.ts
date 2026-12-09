@@ -7,10 +7,21 @@ import { McpOAuthService } from "./mcp/oauth-service.js";
 import { PostgresMcpOAuthRepository } from "./mcp/postgres-oauth-repository.js";
 import { PostgresRefreshCoordinator } from "./mcp/refresh-coordinator.js";
 import { PostgresAppRepository } from "./repositories/postgres-app-repository.js";
+import { createFunnelchatApiTransportFromEnv } from "./messaging/funnelchat/api-client-factory.js";
+import { FunnelchatGroupSyncService } from "./messaging/funnelchat/group-sync-service.js";
+import { PostgresMessagingRepository } from "./messaging/postgres-messaging-repository.js";
 
 async function main(): Promise<void> {
   const environment = readEnvironment();
   const connection = createDatabaseConnection(environment.DATABASE_URL);
+  const funnelchat = environment.FUNNELCHAT_API_ENABLED
+  ? {
+      syncService: new FunnelchatGroupSyncService(
+        new PostgresMessagingRepository(connection.db),
+        createFunnelchatApiTransportFromEnv(),
+      ),
+    }
+  : undefined;
   const allowedOrigins = parseAllowedOrigins(environment.APP_ORIGIN);
   const frontendOrigin = allowedOrigins[0] ?? "http://localhost:3000";
   let mcpOAuth;
@@ -47,6 +58,7 @@ async function main(): Promise<void> {
     logger: true,
     onClose: connection.close,
     mcpOAuth,
+    funnelchat,
   });
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {

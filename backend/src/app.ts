@@ -8,6 +8,10 @@ import { SESSION_COOKIE_NAME } from "./auth/session.js";
 import { AppError } from "./domain/errors.js";
 import { registerAuthRoutes } from "./http/auth-routes.js";
 import {
+  registerFunnelchatRoutes,
+  type FunnelchatRoutesOptions,
+} from "./http/funnelchat-routes.js";
+import {
   registerProtectedMcpOAuthRoutes,
   registerPublicMcpOAuthRoutes,
   type McpOAuthRouteOptions,
@@ -26,6 +30,7 @@ interface BuildAppOptions {
   logger?: boolean;
   onClose?: () => Promise<void>;
   mcpOAuth?: McpOAuthRouteOptions;
+  funnelchat?: FunnelchatRoutesOptions;
 }
 
 function publicClientError(statusCode: number) {
@@ -119,8 +124,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       protectedApi.addHook("preHandler", async (request) => {
         request.auth = await authService.authenticate(request.cookies[SESSION_COOKIE_NAME]);
       });
+
       registerApiRoutes(protectedApi, options.repository);
       if (options.mcpOAuth) registerProtectedMcpOAuthRoutes(protectedApi, options.mcpOAuth);
+      if (options.funnelchat) {
+        registerFunnelchatRoutes(protectedApi, options.funnelchat);
+      }
+
       done();
     });
   }, { prefix: "/api/v1" });
