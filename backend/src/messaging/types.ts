@@ -17,10 +17,10 @@ export interface CreateMessagingConnectionInput {
 }
 
 export interface FunnelchatGroupSnapshot {
-  id: number;
+  id: string | number | null;
   uid: string;
   name: string;
-  deviceId: number;
+  deviceId: string | number | null;
   type: string | null;
   status: string | number | null;
   isApi: boolean;
