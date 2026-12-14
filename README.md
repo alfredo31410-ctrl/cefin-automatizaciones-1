@@ -233,11 +233,19 @@ La referencia exacta de `DATABASE_URL` puede variar según el nombre del servici
 
 V3.2A requiere aplicar manualmente `0003` antes de habilitar sus rutas en Railway. No se ejecutan migraciones ni seed al iniciar API o Worker.
 
+## Directorio Funnelchat por API pública (V3.2B)
+
+- `FUNNELCHAT_API_ENABLED` habilita discovery y preview para un ADMIN autenticado. `FUNNELCHAT_GROUP_SYNC_WRITE_ENABLED` controla adicionalmente el sync legado. Ambos inician apagados.
+- `GET /api/v1/messaging/funnelchat/devices` lista los dispositivos de la clave con teléfono enmascarado. `POST /api/v1/messaging/connections/:connectionId/sync-groups/preview` valida el dispositivo y compara su catálogo con la línea de la conexión. Ambas rutas omiten la escritura de último uso de sesión y no generan eventos ni cambios de dominio.
+- El listado se valida por página y por dispositivo. Errores de paginación o de proveedor interrumpen la vista previa. Catálogo vacío, duplicados, conflictos, sugerencias y ausencias impiden recomendar una aplicación.
+- Para una lectura local sin PostgreSQL, `npm --prefix backend run funnelchat:directory -- devices` y después `npm --prefix backend run funnelchat:directory -- groups <deviceId>`. Carga la clave solo en el entorno local. El listado de grupos imprime nombres e identificadores para revisión local.
+- La vista previa HTTP requiere una conexión ya aprovisionada en una base de QA y devuelve sugerencias. No existe un endpoint de confirmación ni un botón para aplicar.
+
 ## Funnelchat OAuth/MCP preparado
 
 - `MessagingConnection` vincula una línea con provider, dispositivo/cuenta externos y una referencia opaca a credenciales server-side. No almacena tokens MCP en texto plano.
-- Los grupos conservan por conexión el ID numérico, UID y dispositivo de Funnelchat. Una ausencia en una sincronización marca el grupo inactivo/stale; nunca lo elimina físicamente.
-- `FunnelchatTransport.listGroups()` es el límite read-only. Un futuro adaptador MCP o Private API FC-1993 puede implementarlo sin cambiar Worker, dominio, UI ni `DeliveryAttempt`.
+- Los grupos conservan por conexión el ID externo, UID y dispositivo de Funnelchat. El sync legado rechaza catálogos vacíos y puede marcar ausencias de un catálogo no vacío como inactivas. La vista previa solo las señala para revisión.
+- `FunnelchatTransport.listGroups()` es el límite read-only del sync legado y cuenta con un adaptador de API pública. MCP y Private API FC-1993 son vías separadas.
 - No existe adaptador real configurado, endpoint de sincronización público ni llamada automática. Las pruebas usan fakes sin red.
 - El SDK oficial `@modelcontextprotocol/client` está fijado exactamente en `2.4.0`; usa Streamable HTTP y negociación de versión `auto`.
 - `OAuthClientProvider` persiste discovery, client registration y tokens en envelopes AES-256-GCM. `state` se almacena como SHA-256, PKCE se cifra y cada flujo tiene TTL y uso único.

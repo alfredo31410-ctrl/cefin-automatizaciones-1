@@ -254,4 +254,17 @@ describe("Messaging V3.1", () => {
       .rejects.toThrow("MESSAGING_CONNECTION_INACTIVE");
     expect(transport.listGroups).not.toHaveBeenCalled();
   });
+
+  it("rechaza una lectura vacía antes de escribir o marcar grupos stale", async () => {
+    const repository = new InMemoryMessagingRepository();
+    const connection = await repository.createConnection({ lineId: "line-a", connectionType: "QR" });
+    await repository.syncFunnelchatGroups(connection, [FUNNELCHAT_GROUP], NOW);
+    const write = vi.spyOn(repository, "syncFunnelchatGroups");
+    const transport: FunnelchatTransport = { listGroups: async () => [] };
+
+    await expect(new FunnelchatGroupSyncService(repository, transport).sync(connection.id))
+      .rejects.toMatchObject({ statusCode: 409, code: "EMPTY_REMOTE_CATALOG" });
+    expect(write).not.toHaveBeenCalled();
+    expect(repository.groups[0]).toMatchObject({ active: true, staleAt: null });
+  });
 });

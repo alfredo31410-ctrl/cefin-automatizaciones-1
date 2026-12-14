@@ -7,21 +7,27 @@ import { McpOAuthService } from "./mcp/oauth-service.js";
 import { PostgresMcpOAuthRepository } from "./mcp/postgres-oauth-repository.js";
 import { PostgresRefreshCoordinator } from "./mcp/refresh-coordinator.js";
 import { PostgresAppRepository } from "./repositories/postgres-app-repository.js";
-import { createFunnelchatApiTransportFromEnv } from "./messaging/funnelchat/api-client-factory.js";
+import { createFunnelchatApiTransportFromEnv, createFunnelchatGroupDiscovery } from "./messaging/funnelchat/api-client-factory.js";
 import { FunnelchatGroupSyncService } from "./messaging/funnelchat/group-sync-service.js";
 import { PostgresMessagingRepository } from "./messaging/postgres-messaging-repository.js";
+import { FunnelchatGroupSyncPreviewService } from "./messaging/group-sync-preview.js";
+import type { FunnelchatRoutesOptions } from "./http/funnelchat-routes.js";
 
 async function main(): Promise<void> {
   const environment = readEnvironment();
   const connection = createDatabaseConnection(environment.DATABASE_URL);
-  const funnelchat = environment.FUNNELCHAT_API_ENABLED
-  ? {
-      syncService: new FunnelchatGroupSyncService(
-        new PostgresMessagingRepository(connection.db),
-        createFunnelchatApiTransportFromEnv(),
-      ),
-    }
-  : undefined;
+  let funnelchat: FunnelchatRoutesOptions | undefined;
+  if (environment.FUNNELCHAT_API_ENABLED) {
+    const repository = new PostgresMessagingRepository(connection.db);
+    const discovery = createFunnelchatGroupDiscovery(environment.FUNNELCHAT_API_KEY);
+    funnelchat = {
+      discovery,
+      previewService: new FunnelchatGroupSyncPreviewService(repository, discovery),
+      syncService: environment.FUNNELCHAT_GROUP_SYNC_WRITE_ENABLED
+        ? new FunnelchatGroupSyncService(repository, createFunnelchatApiTransportFromEnv(environment.FUNNELCHAT_API_KEY))
+        : undefined,
+    };
+  }
   const allowedOrigins = parseAllowedOrigins(environment.APP_ORIGIN);
   const frontendOrigin = allowedOrigins[0] ?? "http://localhost:3000";
   let mcpOAuth;

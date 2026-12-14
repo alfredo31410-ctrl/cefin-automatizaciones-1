@@ -22,6 +22,10 @@ const environmentSchema = z
       .default("false")
       .transform((value) => value === "true"),
     FUNNELCHAT_API_KEY: z.string().trim().optional().or(z.literal("")),
+    FUNNELCHAT_GROUP_SYNC_WRITE_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
     FUNNELCHAT_MCP_URL: z.string().trim().url().optional().or(z.literal("")),
     FUNNELCHAT_MCP_ENABLED: z
       .enum(["true", "false"])

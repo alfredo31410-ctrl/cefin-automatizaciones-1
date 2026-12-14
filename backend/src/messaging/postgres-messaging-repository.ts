@@ -1,6 +1,7 @@
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import type { AppDatabaseClient } from "../db/client.js";
-import { eventLogs, groups, messagingConnections } from "../db/schema.js";
+import { automationGroups, automations, eventLogs, groups, messagingConnections } from "../db/schema.js";
+import type { PreviewLocalGroup } from "./group-sync-preview.js";
 import type { MessagingConnectionRecord } from "../domain/types.js";
 import type {
   CreateMessagingConnectionInput,
@@ -60,6 +61,26 @@ export class PostgresMessagingRepository implements MessagingRepository {
     const rows = await this.db.select().from(messagingConnections)
       .where(eq(messagingConnections.lineId, lineId)).orderBy(asc(messagingConnections.createdAt));
     return rows.map(mapConnection);
+  }
+
+  async listPreviewGroups(lineId: string): Promise<PreviewLocalGroup[]> {
+    return this.db.select({
+      id: groups.id,
+      lineId: groups.lineId,
+      messagingConnectionId: groups.messagingConnectionId,
+      name: groups.name,
+      externalId: groups.externalId,
+      providerGroupId: groups.providerGroupId,
+      providerGroupUid: groups.providerGroupUid,
+      active: groups.active,
+      automationCount: sql<number>`count(${automations.id})`.mapWith(Number),
+      activeAutomationCount: sql<number>`count(${automations.id}) filter (where ${automations.status} in ('ACTIVE', 'SCHEDULED'))`.mapWith(Number),
+    }).from(groups)
+      .leftJoin(automationGroups, eq(automationGroups.groupId, groups.id))
+      .leftJoin(automations, eq(automations.id, automationGroups.automationId))
+      .where(eq(groups.lineId, lineId))
+      .groupBy(groups.id)
+      .orderBy(asc(groups.id));
   }
 
   async syncFunnelchatGroups(

@@ -39,6 +39,8 @@ async function forward(request: Request, context: { params: Promise<{ path: stri
 
     const responseHeaders = new Headers();
     responseHeaders.set("content-type", upstream.headers.get("content-type") ?? "application/json; charset=utf-8");
+    const retryAfter = upstream.headers.get("retry-after");
+    if (retryAfter) responseHeaders.set("retry-after", retryAfter);
     for (const value of upstream.headers.getSetCookie()) responseHeaders.append("set-cookie", value);
     const response = new NextResponse(upstream.body, { status: upstream.status, headers: responseHeaders });
     if (upstream.ok && path.join("/") === "api/v1/auth/logout") {

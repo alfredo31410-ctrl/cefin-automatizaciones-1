@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "worker:start": "node dist/worker.js",
+    "funnelchat:directory": "tsx src/messaging/funnelchat/read-directory.ts",
     "lint": "eslint src test drizzle.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

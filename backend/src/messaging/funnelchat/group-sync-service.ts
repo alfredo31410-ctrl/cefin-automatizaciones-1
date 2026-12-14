@@ -1,3 +1,4 @@
+import { AppError } from "../../domain/errors.js";
 import type { MessagingConnectionRecord } from "../../domain/types.js";
 import type { MessagingRepository, GroupSyncSummary } from "../types.js";
 import type { FunnelchatTransport } from "./transport.js";
@@ -17,6 +18,9 @@ export class FunnelchatGroupSyncService {
       externalDeviceId: connection.externalDeviceId,
       credentialReference: connection.credentialReference,
     });
+    if (remoteGroups.length === 0) {
+      throw new AppError(409, "EMPTY_REMOTE_CATALOG", "No se puede sincronizar un catálogo remoto vacío");
+    }
     return this.repository.syncFunnelchatGroups(connection, remoteGroups, this.now());
   }
 

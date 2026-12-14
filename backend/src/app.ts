@@ -122,7 +122,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     await api.register((protectedApi, _pluginOptions, done) => {
       protectedApi.decorateRequest("auth");
       protectedApi.addHook("preHandler", async (request) => {
-        request.auth = await authService.authenticate(request.cookies[SESSION_COOKIE_NAME]);
+        request.auth = await authService.authenticate(
+          request.cookies[SESSION_COOKIE_NAME],
+          !request.routeOptions.config.skipSessionTouch,
+        );
       });
 
       registerApiRoutes(protectedApi, options.repository);

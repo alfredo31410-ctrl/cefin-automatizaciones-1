@@ -43,12 +43,12 @@ export class AuthService {
     return { token, expiresAt, user: principal.user };
   }
 
-  async authenticate(token: string | undefined): Promise<SessionPrincipal> {
+  async authenticate(token: string | undefined, recordLastUse = true): Promise<SessionPrincipal> {
     if (!token) throw new AppError(401, "AUTH_REQUIRED", "Inicia sesión para continuar");
     const now = new Date();
     const principal = await this.repository.getSessionPrincipal(hashSessionToken(token), now);
     if (!principal) throw new AppError(401, "SESSION_INVALID", "La sesión expiró o ya no es válida");
-    await this.repository.touchSession(principal.sessionId, now);
+    if (recordLastUse) await this.repository.touchSession(principal.sessionId, now);
     return principal;
   }
 
