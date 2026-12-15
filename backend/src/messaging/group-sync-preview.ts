@@ -1,11 +1,6 @@
 import { AppError } from "../domain/errors.js";
 import type { MessagingConnectionRecord } from "../domain/types.js";
-
-export interface PreviewRemoteGroup {
-  id: string;
-  uid: string;
-  name: string;
-}
+import type { GroupCatalog, RemoteGroup } from "./funnelchat/directory.js";
 
 export interface PreviewLocalGroup {
   id: string;
@@ -20,20 +15,16 @@ export interface PreviewLocalGroup {
   activeAutomationCount: number;
 }
 
-interface PreviewCatalog {
-  groups: readonly PreviewRemoteGroup[];
-  complete: boolean;
+type PreviewCatalog = Pick<GroupCatalog, "groups" | "complete" | "registeredTotal" | "registeredNotVisible" | "warnings"> & {
   deviceValidated: boolean;
-  duplicateIds: ReadonlySet<string>;
-  duplicateUids: ReadonlySet<string>;
-}
+};
 
 type Classification = "EXACT_MATCH" | "NEW" | "POSSIBLE_MATCH" | "CONFLICT" | "REMOTE_MISSING";
 
 interface PreviewItem {
   classification: Classification;
   reasons: string[];
-  remote: PreviewRemoteGroup | null;
+  remote: RemoteGroup | null;
   candidates: PreviewLocalGroup[];
 }
 
@@ -75,22 +66,25 @@ export function buildGroupSyncPreview(
     unbound.filter((group) => !group.providerGroupId && !group.providerGroupUid),
     (group) => normalizeName(group.name),
   );
-  const remoteById = indexBy(catalog.groups, (group) => group.id);
+  const remoteById = indexBy(catalog.groups, (group) => group.registeredGroupId);
+  const uidByRegisteredId = new Map(catalog.registeredNotVisible.map(({ registeredGroupId, uid }) => [registeredGroupId, uid]));
+  for (const { registeredGroupId, uid } of catalog.groups) {
+    if (registeredGroupId) uidByRegisteredId.set(registeredGroupId, uid);
+  }
   const remoteByUid = indexBy(catalog.groups, (group) => group.uid);
   const eligible = catalog.complete && catalog.deviceValidated;
   const items: PreviewItem[] = [];
 
   for (const remote of catalog.groups) {
-    const idMatches = byId.get(remote.id) ?? [];
+    const remoteId = remote.registeredGroupId;
+    const idMatches = remoteId ? byId.get(remoteId) ?? [] : [];
     const uidMatches = byUid.get(remote.uid) ?? [];
-    const linkedMatches = uniqueCandidates([...idMatches, ...uidMatches]);
-    const foreignMatches = uniqueCandidates([...(foreignById.get(remote.id) ?? []), ...(foreignByUid.get(remote.uid) ?? [])]);
+    const linkedMatches = uniqueCandidates([...uidMatches, ...idMatches]);
+    const foreignMatches = uniqueCandidates([...(remoteId ? foreignById.get(remoteId) ?? [] : []), ...(foreignByUid.get(remote.uid) ?? [])]);
     const unboundIdentityMatches = uniqueCandidates([
-      ...(unboundById.get(remote.id) ?? []), ...(unboundByUid.get(remote.uid) ?? []),
+      ...(remoteId ? unboundById.get(remoteId) ?? [] : []), ...(unboundByUid.get(remote.uid) ?? []),
     ]);
     const reasons: string[] = [];
-    if (catalog.duplicateIds.has(remote.id)) reasons.push("REMOTE_DUPLICATE_ID");
-    if (catalog.duplicateUids.has(remote.uid)) reasons.push("REMOTE_DUPLICATE_UID");
     if (foreignMatches.length > 0) reasons.push("CONFLICT_OTHER_CONNECTION");
     if (unboundIdentityMatches.length > 0) reasons.push("CONFLICT_UNBOUND_PROVIDER_IDENTITY");
     if (linkedMatches.length > 1) {
@@ -99,10 +93,15 @@ export function buildGroupSyncPreview(
         : "CONFLICT_MULTIPLE_LOCAL_CANDIDATES");
     }
     const [match] = linkedMatches;
-    if (linkedMatches.length === 1 && (
-      (match.providerGroupId && match.providerGroupId !== remote.id) ||
-      (match.providerGroupUid && match.providerGroupUid !== remote.uid)
-    )) reasons.push("CONFLICT_STORED_IDENTITY_MISMATCH");
+    if (linkedMatches.length === 1) {
+      const storedId = match.providerGroupId;
+      const storedIdUid = storedId ? uidByRegisteredId.get(storedId) : undefined;
+      if ((storedId && remoteId && storedId !== remoteId) ||
+          (storedIdUid && storedIdUid !== remote.uid) ||
+          (match.providerGroupUid && match.providerGroupUid !== remote.uid)) {
+        reasons.push("CONFLICT_STORED_IDENTITY_MISMATCH");
+      }
+    }
 
     if (reasons.length > 0) {
       const candidates = uniqueCandidates([...linkedMatches, ...foreignMatches, ...unboundIdentityMatches]);
@@ -112,8 +111,8 @@ export function buildGroupSyncPreview(
         : idMatches.length ? "MATCH_EXTERNAL_ID" : "MATCH_EXTERNAL_UID";
       items.push({ classification: "EXACT_MATCH", reasons: [reason], remote, candidates: [match] });
     } else {
-      const legacy = byLegacyId.get(remote.id) ?? [];
-      const named = byName.get(normalizeName(remote.name)) ?? [];
+      const legacy = remoteId ? byLegacyId.get(remoteId) ?? [] : [];
+      const named = remote.name ? byName.get(normalizeName(remote.name)) ?? [] : [];
       const candidates = uniqueCandidates([...legacy, ...named]);
       if (candidates.length > 1) {
         items.push({ classification: "CONFLICT", reasons: ["CONFLICT_MULTIPLE_LOCAL_CANDIDATES"], remote, candidates });
@@ -139,7 +138,16 @@ export function buildGroupSyncPreview(
   }
 
   const count = (classification: Classification) => items.filter((item) => item.classification === classification).length;
+  const registeredVisible = catalog.groups.filter((group) => group.registrationStatus === "REGISTERED").length;
+  const registeredNotVisibleRelevant = catalog.registeredNotVisible.filter(({ uid, registeredGroupId }) =>
+    byUid.has(uid) || byId.has(registeredGroupId)).length;
   const summary = {
+    remoteVisibleTotal: catalog.groups.length,
+    registeredTotal: catalog.registeredTotal,
+    registeredVisible,
+    visibleUnregistered: catalog.groups.length - registeredVisible,
+    registeredNotVisible: catalog.registeredNotVisible.length,
+    registeredNotVisibleRelevant,
     exactMatches: count("EXACT_MATCH"),
     newGroups: count("NEW"),
     possibleMatches: count("POSSIBLE_MATCH"),
@@ -151,8 +159,9 @@ export function buildGroupSyncPreview(
     remoteCount: catalog.groups.length,
     summary,
     items,
-    safeToApply: eligible && catalog.groups.length > 0 && catalog.duplicateIds.size === 0 &&
-      catalog.duplicateUids.size === 0 && summary.conflicts === 0 && summary.possibleMatches === 0 && summary.remoteMissing === 0,
+    safeToApply: eligible && catalog.groups.length > 0 && catalog.warnings.length === 0 &&
+      summary.visibleUnregistered === 0 && summary.registeredNotVisibleRelevant === 0 &&
+      summary.conflicts === 0 && summary.possibleMatches === 0 && summary.remoteMissing === 0,
   };
 }
 
@@ -164,14 +173,7 @@ interface PreviewRepository {
 }
 
 interface PreviewDirectory {
-  readGroupCatalog(deviceId: string | null): Promise<PreviewCatalog & {
-    device: { id: string; alias: string | null; phoneLast4: string | null; connected: boolean | null; provider: string | null };
-    pageCount: number;
-    rawCount: number;
-    normalizedCount: number;
-    duplicatesRemoved: number;
-    warnings: string[];
-  }>;
+  readGroupCatalog(deviceId: string | null): Promise<GroupCatalog>;
 }
 
 export class FunnelchatGroupSyncPreviewService {
@@ -186,8 +188,8 @@ export class FunnelchatGroupSyncPreviewService {
     if (connection.status !== "ACTIVE") throw new AppError(409, "MESSAGING_CONNECTION_INACTIVE", "La conexión está inactiva");
     if (!connection.externalDeviceId?.trim()) throw new AppError(409, "FUNNELCHAT_DEVICE_ID_REQUIRED", "La conexión no tiene dispositivo externo");
     const catalog = await this.directory.readGroupCatalog(connection.externalDeviceId);
-    if (!catalog.complete || !catalog.deviceValidated ||
-        catalog.device.id !== connection.externalDeviceId.trim()) {
+    if (!catalog.deviceValidated || catalog.device.id !== connection.externalDeviceId.trim() ||
+        catalog.groups.some(({ queriedDeviceId }) => queriedDeviceId !== catalog.device.id)) {
       throw new AppError(502, "FUNNELCHAT_INCOMPLETE_CATALOG", "El catálogo o su dispositivo no se pudieron verificar");
     }
     const local = await this.repository.listPreviewGroups(connection.lineId);
@@ -198,8 +200,7 @@ export class FunnelchatGroupSyncPreviewService {
         connected: catalog.device.connected, provider: catalog.device.provider },
       catalog: {
         complete: catalog.complete, pageCount: catalog.pageCount, rawCount: catalog.rawCount,
-        normalizedCount: catalog.normalizedCount, duplicatesRemoved: catalog.duplicatesRemoved,
-        deviceFilter: catalog.device.id, warnings: catalog.warnings,
+        registeredPageCount: catalog.registeredPageCount, queriedDeviceId: catalog.device.id, warnings: catalog.warnings,
       },
       ...comparison,
       safeToApply: comparison.safeToApply && catalog.device.connected === true && catalog.warnings.length === 0,

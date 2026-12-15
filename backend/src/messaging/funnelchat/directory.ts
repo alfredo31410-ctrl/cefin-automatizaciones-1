@@ -9,24 +9,38 @@ export interface DirectoryDevice {
   provider: string | null;
 }
 
-export interface RemoteGroup {
-  id: string;
+interface RegisteredGroup {
   uid: string;
-  name: string;
+  name: string | null;
+  registeredGroupId: string;
+  registeredDeviceId: string | null;
+  status: string | number | null;
+  type: string | null;
+}
+
+export interface RemoteGroup {
+  uid: string;
+  name: string | null;
+  visibleFromConnection: true;
+  queriedDeviceId: string;
+  registrationStatus: "REGISTERED" | "VISIBLE_UNREGISTERED";
+  registeredGroupId: string | null;
+  registeredDeviceId: string | null;
+  status: string | number | null;
+  type: string | null;
 }
 
 export interface GroupCatalog {
   device: DirectoryDevice;
   deviceValidated: true;
   groups: RemoteGroup[];
+  registeredNotVisible: Pick<RegisteredGroup, "uid" | "registeredGroupId">[];
   complete: boolean;
   pageCount: number;
+  registeredPageCount: number;
   rawCount: number;
-  normalizedCount: number;
-  duplicatesRemoved: number;
+  registeredTotal: number;
   warnings: string[];
-  duplicateIds: ReadonlySet<string>;
-  duplicateUids: ReadonlySet<string>;
 }
 
 interface DirectoryPage {
@@ -44,7 +58,10 @@ interface ReadOptions {
 
 export interface DirectoryClient {
   devices: { list(query: { perPage: number }, options: ReadOptions): PromiseLike<DirectoryPage> };
-  groups: { list(query: { deviceId: string; perPage: number; orderBy: "id"; orderByMethod: "asc" }, options: ReadOptions): PromiseLike<DirectoryPage> };
+  groups: {
+    listByDevice(deviceId: string, query: { page: number; pageSize: number }, options: ReadOptions): PromiseLike<DirectoryPage>;
+    list(query: { perPage: number; orderBy: "id"; orderByMethod: "asc" }, options: ReadOptions): PromiseLike<DirectoryPage>;
+  };
 }
 
 const MAX_PAGES = 100;
@@ -109,8 +126,43 @@ export function directoryRetryAfter(error: unknown): number | undefined {
   return error instanceof DirectoryReadError ? error.retryAfter : undefined;
 }
 
-function incomplete(): AppError {
-  return new AppError(502, "FUNNELCHAT_INCOMPLETE_CATALOG", "No se pudo confirmar la completitud del catálogo");
+class IncompleteCatalog extends AppError {
+  constructor(code = "FUNNELCHAT_INCOMPLETE_CATALOG") {
+    super(502, code, "No se pudo confirmar la completitud del catálogo");
+  }
+}
+
+function groupUid(value: unknown): string {
+  const uid = text(value, 255);
+  if (!uid || uid !== value) throw new IncompleteCatalog("FUNNELCHAT_INVALID_GROUP_UID");
+  return uid;
+}
+
+function addGroup<T>(groups: Map<string, T>, uid: string, group: T): void {
+  if (groups.has(uid)) throw new IncompleteCatalog("REMOTE_DUPLICATE_UID");
+  groups.set(uid, group);
+}
+
+function registeredGroup(row: unknown): RegisteredGroup {
+  const value = object(row);
+  const uid = groupUid(value?.uid);
+  const registeredGroupId = identifier(value?.id);
+  if (!registeredGroupId) throw new IncompleteCatalog("FUNNELCHAT_INVALID_GROUP_RESPONSE");
+
+  const camel = value?.deviceId;
+  const snake = value?.device_id;
+  const camelId = identifier(camel);
+  const snakeId = identifier(snake);
+  if ((camel != null && !camelId) || (snake != null && !snakeId) ||
+      (camelId && snakeId && camelId !== snakeId)) {
+    throw new IncompleteCatalog("FUNNELCHAT_UNVERIFIED_GROUP_DEVICE");
+  }
+  const status = value?.status;
+  return {
+    uid, name: text(value?.name), registeredGroupId, registeredDeviceId: camelId ?? snakeId ?? null,
+    status: typeof status === "number" && Number.isFinite(status) ? status : text(status),
+    type: text(value?.type),
+  };
 }
 
 // The pinned spec declares numbered pages with totals for these endpoints.
@@ -121,36 +173,36 @@ async function readPages(start: () => PromiseLike<DirectoryPage>, allowDeviceArr
   let page = await start();
   let expected: { total: number; last: number; perPage: number } | undefined;
   for (let pageCount = 1; pageCount <= MAX_PAGES; pageCount += 1) {
-    if (rows.length + page.data.length > MAX_ROWS) throw incomplete();
+    if (rows.length + page.data.length > MAX_ROWS) throw new IncompleteCatalog();
     if (Array.isArray(page.body)) {
-      if (!allowDeviceArray || pageCount !== 1 || page.body.length !== page.data.length) throw incomplete();
+      if (!allowDeviceArray || pageCount !== 1 || page.body.length !== page.data.length) throw new IncompleteCatalog();
       return { rows: [...page.data], pageCount };
     }
     const body = object(page.body);
     const meta = object(body?.meta);
-    if (!Array.isArray(body?.data) || !meta || body.data.length !== page.data.length) throw incomplete();
+    if (!Array.isArray(body?.data) || !meta || body.data.length !== page.data.length) throw new IncompleteCatalog();
     const current = integer(meta.current_page);
     const last = integer(meta.last_page);
     const perPage = integer(meta.per_page);
     const total = integer(meta.total);
     if (current !== pageCount || last === undefined || last < current ||
         perPage === undefined || perPage === 0 || total === undefined ||
-        last !== Math.max(1, Math.ceil(total / perPage))) throw incomplete();
-    if (expected && (total !== expected.total || last !== expected.last || perPage !== expected.perPage)) throw incomplete();
+        last !== Math.max(1, Math.ceil(total / perPage))) throw new IncompleteCatalog();
+    if (expected && (total !== expected.total || last !== expected.last || perPage !== expected.perPage)) throw new IncompleteCatalog();
     expected = { total, last, perPage };
-    if (page.data.length !== Math.min(perPage, total - rows.length)) throw incomplete();
+    if (page.data.length !== Math.min(perPage, total - rows.length)) throw new IncompleteCatalog();
     rows.push(...page.data);
     const next = page.nextPageQuery();
     const link = object(body.links)?.next;
-    if (link !== undefined && (link !== null && (typeof link !== "string" || !link))) throw incomplete();
+    if (link !== undefined && (link !== null && (typeof link !== "string" || !link))) throw new IncompleteCatalog();
     if (current === last) {
-      if (next || link || rows.length !== total) throw incomplete();
+      if (next || link || rows.length !== total) throw new IncompleteCatalog();
       return { rows, pageCount };
     }
-    if (link === null || integer(next?.page) !== current + 1 || pageCount === MAX_PAGES) throw incomplete();
+    if (link === null || integer(next?.page) !== current + 1 || pageCount === MAX_PAGES) throw new IncompleteCatalog();
     page = await page.getNextPage();
   }
-  throw incomplete();
+  throw new IncompleteCatalog();
 }
 
 export class FunnelchatGroupDiscoveryService {
@@ -196,48 +248,63 @@ export class FunnelchatGroupDiscoveryService {
       const device = (await this.readDevices(options)).find(({ id }) => id === deviceId);
       if (!device) throw new AppError(409, "FUNNELCHAT_DEVICE_NOT_FOUND", "El dispositivo no pertenece al directorio de esta clave");
 
-      const { rows, pageCount } = await readPages(() => this.client.groups.list({
-        deviceId, perPage: 100, orderBy: "id", orderByMethod: "asc",
-      }, options));
-      const unique = new Map<string, RemoteGroup>();
-      const ids = new Set<string>();
-      const uids = new Set<string>();
-      const duplicateIds = new Set<string>();
-      const duplicateUids = new Set<string>();
-      let duplicatesRemoved = 0;
-      for (const row of rows) {
-        const value = object(row);
-        const camelDevice = identifier(value?.deviceId);
-        const snakeDevice = identifier(value?.device_id);
-        const groupDeviceId = camelDevice ?? snakeDevice;
-        if (!groupDeviceId || (camelDevice && snakeDevice && camelDevice !== snakeDevice)) {
-          throw new AppError(502, "FUNNELCHAT_UNVERIFIED_GROUP_DEVICE", "El catálogo contiene grupos de dispositivo indeterminado");
-        }
-        if (groupDeviceId !== deviceId) {
-          throw new AppError(502, "FUNNELCHAT_DEVICE_FILTER_MISMATCH", "Funnelchat devolvió grupos de otro dispositivo");
-        }
-        const id = identifier(value?.id);
-        const uid = text(value?.uid, 255);
-        const name = text(value?.name);
-        if (!id || !uid || !name) throw new AppError(502, "FUNNELCHAT_INVALID_GROUP_RESPONSE", "Funnelchat devolvió una identidad de grupo incompleta");
-        if (ids.has(id)) duplicateIds.add(id);
-        if (uids.has(uid)) duplicateUids.add(uid);
-        ids.add(id);
-        uids.add(uid);
-        const key = JSON.stringify([id, uid]);
-        if (unique.has(key)) duplicatesRemoved += 1;
-        else unique.set(key, { id, uid, name });
-      }
-      const groups = [...unique.values()];
-      const warnings: string[] = [];
-      if (device.connected !== true) warnings.push("FUNNELCHAT_DEVICE_CONNECTION_UNCONFIRMED");
-      if (groups.length === 0) warnings.push("EMPTY_REMOTE_CATALOG");
-      if (duplicateIds.size > 0) warnings.push("REMOTE_DUPLICATE_ID");
-      if (duplicateUids.size > 0) warnings.push("REMOTE_DUPLICATE_UID");
-      return {
-        device, deviceValidated: true, groups, complete: true, pageCount, rawCount: rows.length,
-        normalizedCount: groups.length, duplicatesRemoved, warnings, duplicateIds, duplicateUids,
+      const warnings = device.connected === true ? [] : ["FUNNELCHAT_DEVICE_CONNECTION_UNCONFIRMED"];
+      const catalog: GroupCatalog = {
+        device, deviceValidated: true, groups: [], registeredNotVisible: [], complete: false,
+        pageCount: 0, registeredPageCount: 0, rawCount: 0, registeredTotal: 0, warnings,
       };
+      let source = "VISIBLE_CATALOG";
+      try {
+        const visible = await readPages(() => this.client.groups.listByDevice(deviceId, {
+          page: 1, pageSize: 100,
+        }, options));
+        catalog.pageCount = visible.pageCount;
+        catalog.rawCount = visible.rows.length;
+        const visibleByUid = new Map<string, string | null>();
+        for (const row of visible.rows) {
+          const value = object(row);
+          const uid = groupUid(value?.uid);
+          addGroup(visibleByUid, uid, text(value?.name));
+        }
+
+        source = "REGISTERED_CATALOG";
+        // Scope visibility to the validated device path. The workspace list enriches
+        // those UIDs only, since its device association can refer to another device.
+        const registered = await readPages(() => this.client.groups.list({
+          perPage: 100, orderBy: "id", orderByMethod: "asc",
+        }, options));
+        catalog.registeredPageCount = registered.pageCount;
+        catalog.registeredTotal = registered.rows.length;
+        const registeredByUid = new Map<string, RegisteredGroup>();
+        const registeredIds = new Set<string>();
+        for (const row of registered.rows) {
+          const group = registeredGroup(row);
+          addGroup(registeredByUid, group.uid, group);
+          if (registeredIds.has(group.registeredGroupId)) throw new IncompleteCatalog("REMOTE_DUPLICATE_ID");
+          registeredIds.add(group.registeredGroupId);
+        }
+
+        catalog.groups = [...visibleByUid].map(([uid, name]) => {
+          const registration = registeredByUid.get(uid);
+          return {
+            uid, name: name ?? registration?.name ?? null, visibleFromConnection: true, queriedDeviceId: deviceId,
+            registrationStatus: registration ? "REGISTERED" : "VISIBLE_UNREGISTERED",
+            registeredGroupId: registration?.registeredGroupId ?? null,
+            registeredDeviceId: registration?.registeredDeviceId ?? null,
+            status: registration?.status ?? null,
+            type: registration?.type ?? null,
+          };
+        });
+        catalog.registeredNotVisible = [...registeredByUid.values()]
+          .filter(({ uid }) => !visibleByUid.has(uid))
+          .map(({ uid, registeredGroupId }) => ({ uid, registeredGroupId }));
+        if (catalog.groups.length === 0) warnings.push("EMPTY_REMOTE_CATALOG");
+        catalog.complete = true;
+      } catch (error) {
+        if (!(error instanceof IncompleteCatalog)) throw error;
+        warnings.push(source, error.code);
+      }
+      return catalog;
     });
   }
 }

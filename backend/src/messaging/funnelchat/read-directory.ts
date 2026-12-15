@@ -16,10 +16,16 @@ async function main() {
     console.log(JSON.stringify({ devices: await discovery.listDevices() }, null, 2));
     return;
   }
-  const { device, complete, pageCount, rawCount, normalizedCount, duplicatesRemoved, warnings, groups } =
-    await discovery.readGroupCatalog(deviceId);
+  const {
+    device, complete, pageCount, registeredPageCount, rawCount, registeredTotal, warnings, groups, registeredNotVisible,
+  } = await discovery.readGroupCatalog(deviceId);
+  const registeredVisible = groups.filter(({ registrationStatus }) => registrationStatus === "REGISTERED").length;
   console.log(JSON.stringify({
-    device, complete, pageCount, rawCount, normalizedCount, duplicatesRemoved, warnings, groups,
+    queriedDeviceId: device.id, complete, pageCount, registeredPageCount, rawCount, registeredTotal, warnings,
+    remoteVisibleTotal: groups.length,
+    registeredVisible,
+    visibleUnregistered: groups.length - registeredVisible,
+    registeredNotVisible: registeredNotVisible.length,
   }, null, 2));
   if (!complete || warnings.length > 0) process.exitCode = 1;
 }

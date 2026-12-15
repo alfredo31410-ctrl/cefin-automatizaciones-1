@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import { readEnvironment } from "../src/config/env.js";
 import { APIError } from "@funnelchat-hq/sdk";
-import { FunnelchatGroupDiscoveryService } from "../src/messaging/funnelchat/directory.js";
+import { FunnelchatGroupDiscoveryService, type GroupCatalog, type RemoteGroup } from "../src/messaging/funnelchat/directory.js";
 import { buildGroupSyncPreview, FunnelchatGroupSyncPreviewService, type PreviewConnection, type PreviewLocalGroup } from "../src/messaging/group-sync-preview.js";
 import { InMemoryAppRepository } from "./support/in-memory-repository.js";
 
@@ -15,13 +15,19 @@ const connection = {
   status: "ACTIVE" as const,
 };
 const device = { id: "dev_cefin", alias: "CEFIN", connected: true, phoneLast4: null, provider: null };
-const remote = { id: "group-1", uid: "uid-1", name: "El ABC para Auxiliar - 1" };
+const remote: RemoteGroup & { registeredGroupId: string; name: string } = {
+  uid: "uid-1", name: "El ABC para Auxiliar - 1", visibleFromConnection: true, queriedDeviceId: device.id,
+  registrationStatus: "REGISTERED", registeredGroupId: "grp_1", registeredDeviceId: device.id, status: null, type: null,
+};
+const unregistered: RemoteGroup = {
+  ...remote, registrationStatus: "VISIBLE_UNREGISTERED", registeredGroupId: null, registeredDeviceId: null,
+};
 
-function catalog(groups = [remote]) {
+function catalog(groups: RemoteGroup[] = [remote]): GroupCatalog {
   return {
-    device, complete: true, deviceValidated: true, groups, duplicateIds: new Set<string>(),
-    duplicateUids: new Set<string>(), pageCount: 1, rawCount: groups.length,
-    normalizedCount: groups.length, duplicatesRemoved: 0, warnings: groups.length ? [] : ["EMPTY_REMOTE_CATALOG"],
+    device, complete: true, deviceValidated: true, groups, pageCount: 1, registeredPageCount: 1, rawCount: groups.length,
+    registeredTotal: groups.filter(({ registrationStatus }) => registrationStatus === "REGISTERED").length,
+    registeredNotVisible: [], warnings: groups.length ? [] : ["EMPTY_REMOTE_CATALOG"],
   };
 }
 
@@ -35,9 +41,9 @@ function local(overrides: Partial<PreviewLocalGroup> = {}): PreviewLocalGroup {
 
 describe("group sync preview matching", () => {
   it.each([
-    [{ providerGroupId: remote.id }, "MATCH_EXTERNAL_ID"],
+    [{ providerGroupId: remote.registeredGroupId }, "MATCH_EXTERNAL_ID"],
     [{ providerGroupUid: remote.uid }, "MATCH_EXTERNAL_UID"],
-    [{ providerGroupId: remote.id, providerGroupUid: remote.uid }, "MATCH_EXTERNAL_ID_AND_UID"],
+    [{ providerGroupId: remote.registeredGroupId, providerGroupUid: remote.uid }, "MATCH_EXTERNAL_ID_AND_UID"],
   ])("matches exact identity and exposes usage without mutating inputs", (identity, reason) => {
     const group = Object.freeze(local(identity));
     const groups = Object.freeze([group]);
@@ -60,7 +66,7 @@ describe("group sync preview matching", () => {
 
   it("does not match by name across lines or established connections", () => {
     const result = buildGroupSyncPreview(connection, catalog(), [
-      local({ id: "x", lineId: "other", providerGroupId: remote.id }),
+      local({ id: "x", lineId: "other", providerGroupId: remote.registeredGroupId }),
       local({ id: "y", messagingConnectionId: "other" }),
     ]);
     expect(result.items).toMatchObject([{ classification: "NEW", candidates: [] }]);
@@ -69,11 +75,11 @@ describe("group sync preview matching", () => {
 
   it("blocks split identity, incompatible identifiers and conflicts with another connection", () => {
     const split = buildGroupSyncPreview(connection, catalog(), [
-      local({ providerGroupId: remote.id }), local({ id: "local-2", providerGroupUid: remote.uid }),
+      local({ providerGroupId: remote.registeredGroupId }), local({ id: "local-2", providerGroupUid: remote.uid }),
     ]);
     expect(split.items[0].reasons).toContain("CONFLICT_ID_UID_DIFFERENT_ROWS");
     const mismatch = buildGroupSyncPreview(connection, catalog(), [
-      local({ providerGroupId: remote.id, providerGroupUid: "different-uid" }),
+      local({ providerGroupId: remote.registeredGroupId, providerGroupUid: "different-uid" }),
     ]);
     expect(mismatch.items[0].reasons).toContain("CONFLICT_STORED_IDENTITY_MISMATCH");
     const cross = buildGroupSyncPreview(connection, catalog(), [
@@ -83,16 +89,64 @@ describe("group sync preview matching", () => {
     expect([split, mismatch, cross].every(({ safeToApply }) => !safeToApply)).toBe(true);
   });
 
-  it("blocks multiple historical candidates and duplicate provider identities", () => {
+  it("blocks multiple historical candidates", () => {
     const possible = buildGroupSyncPreview(connection, catalog(), [
       local({ messagingConnectionId: null }), local({ id: "another", messagingConnectionId: null }),
     ]);
     expect(possible.items[0].reasons).toContain("CONFLICT_MULTIPLE_LOCAL_CANDIDATES");
-    const duplicate = buildGroupSyncPreview(connection, {
-      ...catalog(), duplicateIds: new Set([remote.id]), duplicateUids: new Set([remote.uid]),
-    }, []);
-    expect(duplicate.items[0].reasons).toEqual(["REMOTE_DUPLICATE_ID", "REMOTE_DUPLICATE_UID"]);
-    expect(duplicate.safeToApply).toBe(false);
+  });
+
+  it("reports registration independently and blocks visible unregistered groups", () => {
+    const suggestions = buildGroupSyncPreview(connection, catalog([unregistered]), [
+      local({ messagingConnectionId: null }),
+    ]);
+    expect(suggestions.items[0]).toMatchObject({
+      classification: "POSSIBLE_MATCH", remote: { registrationStatus: "VISIBLE_UNREGISTERED" },
+    });
+    expect(suggestions.safeToApply).toBe(false);
+
+    const result = buildGroupSyncPreview(connection, catalog([remote, {
+      ...unregistered, uid: "uid-2",
+    }]), []);
+    expect(result.items).toMatchObject([
+      { classification: "NEW", remote: { registrationStatus: "REGISTERED" } },
+      { classification: "NEW", remote: { registrationStatus: "VISIBLE_UNREGISTERED", registeredGroupId: null } },
+    ]);
+    expect(result.summary).toMatchObject({
+      remoteVisibleTotal: 2, registeredTotal: 1, registeredVisible: 1, visibleUnregistered: 1, registeredNotVisible: 0,
+    });
+    expect(result.safeToApply).toBe(false);
+
+    const exact = buildGroupSyncPreview(connection, catalog([unregistered]), [
+      local({ providerGroupUid: unregistered.uid, providerGroupId: "grp_historical" }),
+    ]);
+    expect(exact.items[0]).toMatchObject({ classification: "EXACT_MATCH", reasons: ["MATCH_EXTERNAL_UID"] });
+    expect(exact.safeToApply).toBe(false);
+  });
+
+  it("blocks a registered-only group relevant to this connection and ignores unrelated registrations", () => {
+    const outside = { ...catalog(), registeredTotal: 2, registeredNotVisible: [{ uid: "outside", registeredGroupId: "grp_outside" }] };
+    const result = buildGroupSyncPreview(connection, outside, []);
+    expect(result.summary).toMatchObject({ registeredNotVisible: 1, registeredNotVisibleRelevant: 0 });
+    expect(result.items).toHaveLength(1);
+    expect(result.safeToApply).toBe(true);
+
+    const linked = buildGroupSyncPreview(connection, outside, [local({ providerGroupUid: "outside" })]);
+    expect(linked.summary).toMatchObject({ registeredNotVisible: 1, registeredNotVisibleRelevant: 1, remoteMissing: 1 });
+    expect(linked.safeToApply).toBe(false);
+
+    const inconsistent = buildGroupSyncPreview(connection, {
+      ...outside, groups: [unregistered],
+    }, [local({ providerGroupUid: unregistered.uid, providerGroupId: "grp_outside" })]);
+    expect(inconsistent.items[0]).toMatchObject({
+      classification: "CONFLICT", reasons: ["CONFLICT_STORED_IDENTITY_MISMATCH"],
+    });
+  });
+
+  it("blocks application when the catalog has warnings", () => {
+    expect(buildGroupSyncPreview(connection, {
+      ...catalog(), warnings: ["FUNNELCHAT_DEVICE_CONNECTION_UNCONFIRMED"],
+    }, []).safeToApply).toBe(false);
   });
 
   it("flags an existing provider identity whose connection was removed", () => {
@@ -131,7 +185,7 @@ const devicesUrl = "/api/v1/messaging/funnelchat/devices";
 
 function fixture(record: PreviewConnection | null = connection) {
   const getConnection = vi.fn(async () => record);
-  const listPreviewGroups = vi.fn(async () => [local({ providerGroupId: remote.id })]);
+  const listPreviewGroups = vi.fn(async () => [local({ providerGroupId: remote.registeredGroupId })]);
   const readGroupCatalog = vi.fn(async () => catalog());
   const previewService = new FunnelchatGroupSyncPreviewService({ getConnection, listPreviewGroups }, { readGroupCatalog });
   return { getConnection, listPreviewGroups, readGroupCatalog, previewService };
@@ -174,6 +228,19 @@ describe("Funnelchat preview HTTP", () => {
         catalog: { complete: true, warnings: ["EMPTY_REMOTE_CATALOG"] },
         remoteCount: 0, safeToApply: false, summary: { remoteMissing: 0 },
       },
+    });
+  });
+
+  it("returns an incomplete catalog as unsafe without drawing conclusions from partial data", async () => {
+    const { previewService, readGroupCatalog } = fixture();
+    readGroupCatalog.mockResolvedValueOnce({
+      ...catalog([]), complete: false, warnings: ["REGISTERED_CATALOG", "FUNNELCHAT_INCOMPLETE_CATALOG"],
+    });
+    const { instance, login } = await start({ previewService });
+    const response = await instance.inject({ method: "POST", url: previewUrl, headers: await login() });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      data: { catalog: { complete: false }, items: [], safeToApply: false, summary: { remoteMissing: 0 } },
     });
   });
 
@@ -226,7 +293,10 @@ describe("Funnelchat preview HTTP", () => {
         status: 429, body: { error: "daily_cap_exceeded", message: "sensitive-upstream" },
         method: "GET", url: "https://directory.test/api/v1/devices", headers: new Headers({ "retry-after": "90" }),
       })) },
-      groups: { list: () => Promise.reject(new Error("unexpected call")) },
+      groups: {
+        list: () => Promise.reject(new Error("unexpected call")),
+        listByDevice: () => Promise.reject(new Error("unexpected call")),
+      },
     });
     const { instance, login } = await start({ previewService: new FunnelchatGroupSyncPreviewService({ getConnection, listPreviewGroups }, discovery) });
     const headers = await login();

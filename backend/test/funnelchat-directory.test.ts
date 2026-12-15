@@ -9,11 +9,16 @@ function page(data: unknown[], current = 1, last = 1, total = data.length, perPa
   return Response.json({ data, meta: { current_page: current, last_page: last, total, per_page: perPage } });
 }
 
-function setup(groupResponse: (url: URL) => Response | Promise<Response>, devices = Response.json([device])) {
+function setup(
+  visibleResponse: (url: URL) => Response | Promise<Response>,
+  devices = Response.json([device]),
+  registeredResponse: (url: URL) => Response = () => page([]),
+) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.pathname === "/api/v1/devices") return devices;
-    if (url.pathname === "/api/v1/groups") return groupResponse(url);
+    if (url.pathname === "/api/v1/groups") return registeredResponse(url);
+    if (/^\/api\/v1\/devices\/[^/]+\/groups$/u.test(url.pathname)) return visibleResponse(url);
     throw new Error("unexpected endpoint");
   });
   const client = new Funnelchat({ apiKey: "fixture-only", baseUrl: "https://directory.test", fetch });
@@ -28,28 +33,43 @@ describe("Funnelchat public directory", () => {
     ]);
   });
 
-  it("walks every SDK page, keeps the filter, and normalizes string and numeric IDs", async () => {
+  it("reads 100/100/62 visible rows and joins the complete workspace catalog by exact UID", async () => {
+    const visible = Array.from({ length: 262 }, (_, index) => ({
+      uid: `uid-${index}`, name: "Mismo nombre", device_id: index === 1 ? "dev_other" : null,
+      participants: ["private-fixture"], number: "private-fixture",
+    }));
+    const registered = [
+      { ...remote, uid: visible[0].uid, status: "active", type: "GROUP" },
+      { ...remote, id: "grp_other_device", uid: visible[1].uid, deviceId: "dev_other" },
+      { ...remote, id: "grp_outside", uid: "UID-2", name: visible[2].name },
+    ];
     const { service, fetch } = setup((url) => {
-      expect(url.searchParams.get("deviceId")).toBe(device.id);
+      expect(url.pathname).toBe(`/api/v1/devices/${device.id}/groups`);
+      expect(url.searchParams.get("pageSize")).toBe("100");
+      const current = Number(url.searchParams.get("page"));
+      return page(visible.slice((current - 1) * 100, current * 100), current, 3, visible.length);
+    }, Response.json([device]), (url) => {
+      expect(url.searchParams.get("perPage")).toBe("100");
+      expect(url.searchParams.has("deviceId")).toBe(false);
       const current = Number(url.searchParams.get("page") ?? 1);
-      const records = current === 1 ? [remote] : [{ id: 42, uid: "uid-042", name: "Otro", device_id: device.id }];
-      return page(records, current, 2, 2, 1);
+      return page(registered.slice((current - 1) * 2, current * 2), current, 2, registered.length, 2);
     });
-    const result = await service.readGroupCatalog(device.id);
-    expect(fetch).toHaveBeenCalledTimes(3);
-    expect(result).toMatchObject({ complete: true, deviceValidated: true, pageCount: 2, rawCount: 2, normalizedCount: 2 });
-    expect(result.groups.map(({ id }) => id)).toEqual(["grp_001", "42"]);
-    const numeric = setup(() => page([{ ...remote, deviceId: 7 }]), Response.json([{ ...device, id: 7 }]));
-    expect((await numeric.service.readGroupCatalog("7")).device.id).toBe("7");
-  });
 
-  it("deduplicates ID/UID pairs and flags independent duplicate IDs and UIDs", async () => {
-    const result = await setup(() => page([
-      remote, remote, { ...remote, uid: "other-uid" }, { ...remote, id: "other-id" },
-    ])).service.readGroupCatalog(device.id);
-    expect(result).toMatchObject({ rawCount: 4, normalizedCount: 3, duplicatesRemoved: 1 });
-    expect(result.duplicateIds).toEqual(new Set([remote.id]));
-    expect(result.duplicateUids).toEqual(new Set([remote.uid]));
+    const result = await service.readGroupCatalog(device.id);
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(result).toMatchObject({
+      complete: true, deviceValidated: true, pageCount: 3, rawCount: 262, registeredPageCount: 2, registeredTotal: 3,
+      registeredNotVisible: [{ uid: "UID-2", registeredGroupId: "grp_outside" }],
+    });
+    expect(result.groups).toHaveLength(262);
+    expect(result.groups.slice(0, 3)).toMatchObject([
+      { registrationStatus: "REGISTERED", registeredGroupId: remote.id, registeredDeviceId: device.id,
+        visibleFromConnection: true, queriedDeviceId: device.id, status: "active", type: "GROUP" },
+      { registrationStatus: "REGISTERED", registeredGroupId: "grp_other_device", registeredDeviceId: "dev_other",
+        visibleFromConnection: true, queriedDeviceId: device.id },
+      { registrationStatus: "VISIBLE_UNREGISTERED", registeredGroupId: null, registeredDeviceId: null, status: null, type: null },
+    ]);
+    expect(JSON.stringify(result)).not.toContain("private-fixture");
   });
 
   it.each([
@@ -62,12 +82,35 @@ describe("Funnelchat public directory", () => {
   });
 
   it.each([
-    [{ ...remote, deviceId: "dev_wrong" }, "FUNNELCHAT_DEVICE_FILTER_MISMATCH"],
-    [{ ...remote, deviceId: null }, "FUNNELCHAT_UNVERIFIED_GROUP_DEVICE"],
-    [{ ...remote, device_id: "dev_wrong" }, "FUNNELCHAT_UNVERIFIED_GROUP_DEVICE"],
-    [{ ...remote, id: null }, "FUNNELCHAT_INVALID_GROUP_RESPONSE"],
-  ])("rejects unverifiable remote identity", async (group, code) => {
-    await expect(setup(() => page([group])).service.readGroupCatalog(device.id)).rejects.toMatchObject({ code });
+    [[{ ...remote, uid: null }], [], "VISIBLE_CATALOG", "FUNNELCHAT_INVALID_GROUP_UID"],
+    [[remote, remote], [], "VISIBLE_CATALOG", "REMOTE_DUPLICATE_UID"],
+    [[remote], [{ ...remote, uid: " uid-001 " }], "REGISTERED_CATALOG", "FUNNELCHAT_INVALID_GROUP_UID"],
+    [[remote], [remote, remote], "REGISTERED_CATALOG", "REMOTE_DUPLICATE_UID"],
+    [[remote], [remote, { ...remote, uid: "other" }], "REGISTERED_CATALOG", "REMOTE_DUPLICATE_ID"],
+    [[remote], [{ ...remote, device_id: "dev_wrong" }], "REGISTERED_CATALOG", "FUNNELCHAT_UNVERIFIED_GROUP_DEVICE"],
+    [[remote], [{ ...remote, id: null }], "REGISTERED_CATALOG", "FUNNELCHAT_INVALID_GROUP_RESPONSE"],
+  ])("blocks incomplete or ambiguous identities", async (visible, registered, source, code) => {
+    const { service } = setup(() => page(visible), Response.json([device]), () => page(registered));
+    expect(await service.readGroupCatalog(device.id)).toMatchObject({
+      complete: false, groups: [], warnings: [source, code],
+    });
+  });
+
+  it("preserves nullable registration association and supports legacy numeric identifiers", async () => {
+    const { service } = setup(() => page([remote]), Response.json([{ ...device, id: 7 }]),
+      () => page([{ ...remote, id: 42, deviceId: null }]));
+    expect(await service.readGroupCatalog("7")).toMatchObject({
+      complete: true, groups: [{ queriedDeviceId: "7", registeredGroupId: "42", registeredDeviceId: null }],
+    });
+  });
+
+  it("preserves identity when Funnelchat returns a blank display name", async () => {
+    const { service } = setup(() => page([{ ...remote, name: "" }, { uid: "uid-002" }]),
+      Response.json([device]), () => page([remote]));
+    expect((await service.readGroupCatalog(device.id)).groups).toMatchObject([
+      { uid: remote.uid, name: remote.name, registrationStatus: "REGISTERED" },
+      { uid: "uid-002", name: null, registrationStatus: "VISIBLE_UNREGISTERED" },
+    ]);
   });
 
   it("signals a verified empty catalog explicitly", async () => {
@@ -77,12 +120,24 @@ describe("Funnelchat public directory", () => {
   });
 
   it.each([
-    ["empty middle", (url: URL) => url.searchParams.has("page") ? page([], 2, 2, 2, 1) : page([remote], 1, 2, 2, 1)],
+    ["empty middle", (url: URL) => url.searchParams.get("page") === "2" ? page([], 2, 2, 2, 1) : page([remote], 1, 2, 2, 1)],
     ["repeated page", () => page([remote], 1, 2, 2, 1)],
-    ["changed total", (url: URL) => url.searchParams.has("page") ? page([remote], 2, 3, 3, 1) : page([remote], 1, 2, 2, 1)],
+    ["changed total", (url: URL) => url.searchParams.get("page") === "2" ? page([remote], 2, 3, 3, 1) : page([remote], 1, 2, 2, 1)],
     ["metadata missing", () => Response.json({ data: [remote] })],
   ])("fails closed on %s", async (_case, response) => {
-    await expect(setup(response).service.readGroupCatalog(device.id)).rejects.toMatchObject({ code: "FUNNELCHAT_INCOMPLETE_CATALOG" });
+    const { service, fetch } = setup(response);
+    expect(await service.readGroupCatalog(device.id)).toMatchObject({
+      complete: false, groups: [], warnings: ["VISIBLE_CATALOG", "FUNNELCHAT_INCOMPLETE_CATALOG"],
+    });
+    expect(fetch.mock.calls.some(([input]) => new URL(input instanceof Request ? input.url : input).pathname === "/api/v1/groups")).toBe(false);
+  });
+
+  it("discards visibility if registered pagination is incomplete", async () => {
+    const { service } = setup(() => page([remote]), Response.json([device]), () => page([remote], 1, 2, 2, 1));
+    expect(await service.readGroupCatalog(device.id)).toMatchObject({
+      complete: false, groups: [], registeredNotVisible: [],
+      warnings: ["REGISTERED_CATALOG", "FUNNELCHAT_INCOMPLETE_CATALOG"],
+    });
   });
 
   it.each([
@@ -104,7 +159,7 @@ describe("Funnelchat public directory", () => {
   });
 
   it("drops the whole catalog if a later page is rate limited", async () => {
-    const { service, fetch } = setup((url) => url.searchParams.has("page")
+    const { service, fetch } = setup((url) => url.searchParams.get("page") === "2"
       ? Response.json({ error: "rate_limited" }, { status: 429 })
       : page([remote], 1, 2, 2, 1));
     await expect(service.readGroupCatalog(device.id)).rejects.toMatchObject({ code: "FUNNELCHAT_RATE_LIMITED" });
@@ -117,7 +172,10 @@ describe("Funnelchat public directory", () => {
   ])("sanitizes network/timeout errors", async (error, code) => {
     const service = new FunnelchatGroupDiscoveryService({
       devices: { list: () => Promise.reject(error) },
-      groups: { list: () => Promise.reject(new Error("unexpected call")) },
+      groups: {
+        list: () => Promise.reject(new Error("unexpected call")),
+        listByDevice: () => Promise.reject(new Error("unexpected call")),
+      },
     });
     await expect(service.readGroupCatalog(device.id)).rejects.toMatchObject({ code });
   });
