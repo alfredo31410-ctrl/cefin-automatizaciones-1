@@ -1,6 +1,7 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { AppDatabaseClient } from "../db/client.js";
-import { automationGroups, automations, eventLogs, groups, messagingConnections } from "../db/schema.js";
+import { automationGroups, automations, eventLogs, groups, lines, messagingConnections } from "../db/schema.js";
+import type { ProvisioningStore, ProvisioningTransaction, ProvisionRequest } from "./connection-provisioning.js";
 import type { PreviewLocalGroup } from "./group-sync-preview.js";
 import type { MessagingConnectionRecord } from "../domain/types.js";
 import type {
@@ -24,32 +25,71 @@ function providerStatus(value: string | number | null): string | null {
   return value === null ? null : String(value);
 }
 
-export class PostgresMessagingRepository implements MessagingRepository {
+type Transaction = Parameters<Parameters<AppDatabaseClient["transaction"]>[0]>[0];
+
+async function insertConnection(tx: Transaction, input: CreateMessagingConnectionInput, ignoreIdentityConflict = false) {
+  const insert = tx.insert(messagingConnections).values({
+    lineId: input.lineId,
+    provider: input.provider ?? "FUNNELCHAT",
+    externalAccountId: input.externalAccountId ?? null,
+    externalDeviceId: input.externalDeviceId ?? null,
+    connectionType: input.connectionType,
+    status: input.status ?? "ACTIVE",
+    credentialReference: input.credentialReference ?? null,
+    metadata: input.metadata ?? null,
+  });
+  const [created] = await (ignoreIdentityConflict ? insert.onConflictDoNothing({
+    target: [messagingConnections.lineId, messagingConnections.provider, messagingConnections.externalDeviceId],
+  }) : insert).returning();
+  if (!created) return null;
+
+  await tx.insert(eventLogs).values({
+    lineId: input.lineId,
+    event: "MESSAGING_CONNECTION_CREATED",
+    description: "Se registró una conexión de mensajería para la línea.",
+    metadata: { connectionId: created.id, provider: created.provider, status: created.status },
+  });
+  return mapConnection(created);
+}
+
+async function inspectProvisioning(db: AppDatabaseClient | Transaction, input: ProvisionRequest, lockLine = false) {
+  const query = db.select({ id: lines.id, slug: lines.slug, active: lines.active })
+    .from(lines).where(eq(lines.slug, input.lineSlug));
+  const [line] = await (lockLine ? query.for("share") : query);
+  if (!line?.active) return { line: line ?? null, connections: [] };
+
+  const rows = await db.select().from(messagingConnections).where(and(
+    eq(messagingConnections.provider, input.provider),
+    eq(messagingConnections.externalDeviceId, input.externalDeviceId),
+  ));
+  return { line, connections: rows.map(mapConnection) };
+}
+
+export class PostgresMessagingRepository implements MessagingRepository, ProvisioningStore {
   constructor(private readonly db: AppDatabaseClient) {}
 
   async createConnection(input: CreateMessagingConnectionInput): Promise<MessagingConnectionRecord> {
-    const row = await this.db.transaction(async (tx) => {
-      const [created] = await tx.insert(messagingConnections).values({
-        lineId: input.lineId,
-        provider: input.provider ?? "FUNNELCHAT",
-        externalAccountId: input.externalAccountId ?? null,
-        externalDeviceId: input.externalDeviceId ?? null,
-        connectionType: input.connectionType,
-        status: input.status ?? "ACTIVE",
-        credentialReference: input.credentialReference ?? null,
-        metadata: input.metadata ?? null,
-      }).returning();
+    return this.db.transaction(async (tx) => {
+      const created = await insertConnection(tx, input);
       if (!created) throw new Error("MESSAGING_CONNECTION_CREATE_FAILED");
-
-      await tx.insert(eventLogs).values({
-        lineId: input.lineId,
-        event: "MESSAGING_CONNECTION_CREATED",
-        description: "Se registró una conexión de mensajería para la línea.",
-        metadata: { connectionId: created.id, provider: created.provider, status: created.status },
-      });
       return created;
     });
-    return mapConnection(row);
+  }
+
+  inspect(input: ProvisionRequest) {
+    return inspectProvisioning(this.db, input);
+  }
+
+  withProvisioningLock<T>(input: ProvisionRequest, run: (tx: ProvisioningTransaction) => Promise<T>): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      // Serialize CLI attempts across lines for the same provider and device.
+      const key = JSON.stringify(["messaging-connection", input.provider, input.externalDeviceId]);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+      return run({
+        inspect: () => inspectProvisioning(tx, input, true),
+        createIfAbsent: (lineId) => insertConnection(tx, { ...input, lineId }, true),
+      });
+    }, { isolationLevel: "read committed" });
   }
 
   async getConnection(id: string): Promise<MessagingConnectionRecord | null> {

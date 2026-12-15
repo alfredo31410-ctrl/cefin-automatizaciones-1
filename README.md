@@ -241,6 +241,20 @@ V3.2A requiere aplicar manualmente `0003` antes de habilitar sus rutas en Railwa
 - Para una lectura local sin PostgreSQL, `npm --prefix backend run funnelchat:directory -- devices` y después `npm --prefix backend run funnelchat:directory -- groups <deviceId>`. Carga la clave solo en el entorno local. El listado de grupos imprime nombres e identificadores para revisión local.
 - La vista previa HTTP requiere una conexión ya aprovisionada en una base de QA y devuelve sugerencias. No existe un endpoint de confirmación ni un botón para aplicar.
 
+## Aprovisionamiento administrativo de conexiones
+
+Desde la raíz del repo, configura `DATABASE_URL` para el entorno de QA y verifica el destino antes de usar la CLI. Ejemplo con identificadores ficticios:
+
+```powershell
+npm --prefix backend run messaging:connection:provision -- --line linea-qa --provider FUNNELCHAT --connection-type QR --external-device-id dev_fixture
+```
+
+- La simulación consulta la línea por slug y devuelve `WOULD_CREATE`, `EXISTS` o `CONFLICT`. Para escribir, añade `--apply` desde una terminal interactiva y escribe exactamente `PROVISION` después de revisar el plan.
+- La creación devuelve `CREATED`, `connection.id` y `eventCreated: true`. Repetir la operación con la misma configuración devuelve `EXISTS`, el mismo UUID y `eventCreated: false`. Una conexión incompatible o un dispositivo asignado a otra línea requiere revisión.
+- `--external-account-id` es opcional. Los tipos admitidos son `QR`, `CLOUD_API` y `OTHER`. Para confirmar la modalidad por separado, usa el panel de Funnelchat o el campo `connection` de la lectura `devices.retrieve(deviceId)` del SDK. El SDK distingue `qr`, `coexistence`, `dedicated` y `null`. Confirma la modalidad explícita si el campo falta o si el número tiene varios métodos. La CLI de aprovisionamiento no llama al SDK.
+- La conexión queda `ACTIVE` y `UNAUTHORIZED` para OAuth MCP. La API key se configura por separado en el backend. La creación de la conexión por sí sola no habilita el API, el sync ni el envío.
+- Códigos de salida: `0` para simulación válida, `CREATED` o `EXISTS`, `1` para fallo técnico y `2` para conflicto, configuración inválida o confirmación ausente.
+
 ## Funnelchat OAuth/MCP preparado
 
 - `MessagingConnection` vincula una línea con provider, dispositivo/cuenta externos y una referencia opaca a credenciales server-side. No almacena tokens MCP en texto plano.
