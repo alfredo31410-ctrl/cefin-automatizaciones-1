@@ -1,0 +1,28 @@
+.stack { display: grid; gap: 16px; }
+.connection, .panel { padding: 20px; }
+.connection { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.connection h2, .panel h2 { font-size: 18px; font-weight: 650; margin-bottom: 6px; }
+.connection p, .panel p, .timestamp { font-size: 14px; }
+.notice { padding: 12px 16px; margin: 12px 0; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+.stack .notice { margin: 0; }
+.notice ul, .details ul { list-style: disc; padding-left: 20px; margin-top: 6px; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 12px; margin-top: 12px; }
+.metrics div { padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+.metrics dt { font-size: 13px; }
+.metrics dd { font-size: 20px; font-weight: 650; }
+.filters { margin: 0; }
+.field { display: grid; gap: 5px; font-size: 13px; align-self: stretch; }
+.field input, .field select { min-width: 0; min-height: 38px; padding: 6px 10px; background: #fff; border: 1px solid var(--border); border-radius: 8px; }
+.list { padding: 0 16px; }
+.row + .row { border-top: 1px solid var(--border); }
+.row summary { cursor: pointer; padding: 12px 2px; }
+.rowName { font-weight: 600; overflow-wrap: anywhere; }
+.badges { display: inline-flex; gap: 6px; flex-wrap: wrap; margin-left: 12px; vertical-align: middle; }
+.details { padding: 0 16px 12px; font-size: 14px; overflow-wrap: anywhere; }
+.details p { margin-top: 6px; }
+.pagination { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; }
+@media (max-width: 620px) {
+  .connection { align-items: stretch; flex-direction: column; }
+  .field input, .field select { width: 100%; }
+  .badges { display: flex; margin: 6px 0 0 14px; }
+}

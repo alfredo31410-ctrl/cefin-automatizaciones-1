@@ -60,8 +60,54 @@ export interface ApiEvent {
   createdAt: string;
 }
 
+export interface MessagingConnection {
+  id: string;
+  lineId: string;
+  provider: string;
+  connectionType: "QR" | "CLOUD_API" | "OTHER";
+  status: "ACTIVE" | "INACTIVE" | "ERROR";
+  authorizationStatus: "UNAUTHORIZED" | "AUTHORIZING" | "AUTHORIZED" | "REAUTH_REQUIRED" | "REVOKED" | "ERROR";
+  externalDeviceIdMasked: string | null;
+}
+
+export interface MessagingConnectionsResponse {
+  data: MessagingConnection[];
+  capabilities: { funnelchatPreview: boolean };
+}
+
+export type PreviewClassification = "EXACT_MATCH" | "NEW" | "POSSIBLE_MATCH" | "CONFLICT" | "REMOTE_MISSING";
+export type PreviewRegistration = "REGISTERED" | "VISIBLE_UNREGISTERED";
+
+export interface GroupPreviewItem {
+  classification: PreviewClassification;
+  reasons: string[];
+  remote: { uid: string; name: string | null; registrationStatus: PreviewRegistration } | null;
+  candidates: { id: string; name: string; automationCount: number; activeAutomationCount: number }[];
+}
+
+export interface GroupPreview {
+  connection: { id: string; lineId: string };
+  device: { alias: string | null; connected: boolean | null };
+  catalog: { complete: boolean; warnings: string[] };
+  summary: {
+    remoteVisibleTotal: number;
+    registeredTotal: number;
+    registeredVisible: number;
+    visibleUnregistered: number;
+    registeredNotVisible: number;
+    registeredNotVisibleRelevant: number;
+    exactMatches: number;
+    newGroups: number;
+    possibleMatches: number;
+    conflicts: number;
+    remoteMissing: number;
+  };
+  items: GroupPreviewItem[];
+  safeToApply: boolean;
+}
+
 export class ApiError extends Error {
-  constructor(public readonly status: number, public readonly code: string, message: string) {
+  constructor(public readonly status: number, public readonly code: string, message: string, public readonly retryAfter: string | null = null) {
     super(message);
     this.name = "ApiError";
   }
@@ -82,13 +128,14 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       cache: "no-store",
       headers,
     });
-  } catch {
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
     throw new ApiError(503, "API_UNAVAILABLE", "La API no está disponible en este momento");
   }
 
   const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
   if (!response.ok) {
-    throw new ApiError(response.status, body?.error?.code ?? "API_ERROR", body?.error?.message ?? "No fue posible completar la solicitud");
+    throw new ApiError(response.status, body?.error?.code ?? "API_ERROR", body?.error?.message ?? "No fue posible completar la solicitud", response.headers.get("retry-after"));
   }
   return body as T;
 }
@@ -115,6 +162,12 @@ export const apiClient = {
   listLines: () => apiFetch<{ data: Line[] }>("/lines"),
   createLine: (name: string) => apiFetch<{ data: Line }>("/lines", { method: "POST", body: JSON.stringify({ name }) }),
   updateLine: (lineId: string, input: { name?: string; active?: boolean }) => apiFetch<{ data: Line }>(`/lines/${lineId}`, { method: "PATCH", body: JSON.stringify(input) }),
+  listMessagingConnections: (lineId: string, signal?: AbortSignal) =>
+    apiFetch<MessagingConnectionsResponse>(`/lines/${encodeURIComponent(lineId)}/messaging/connections`, { signal }),
+  previewFunnelchatGroups: (connectionId: string, signal?: AbortSignal) =>
+    apiFetch<{ data: GroupPreview }>(`/messaging/connections/${encodeURIComponent(connectionId)}/sync-groups/preview`, {
+      method: "POST", signal,
+    }),
   listGroups: (lineId: string) => apiFetch<{ data: ApiGroup[] }>(`/lines/${lineId}/groups`),
   listAutomations: (lineId: string) => apiFetch<{ data: ApiAutomation[] }>(`/lines/${lineId}/automations`),
   listEvents: (lineId: string) => apiFetch<{ data: ApiEvent[] }>(`/lines/${lineId}/events`),

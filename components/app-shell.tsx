@@ -12,6 +12,7 @@ const navigation = [
   { href: "/automatizaciones", label: "Automatizaciones", icon: "⚡" },
   { href: "/grupos", label: "Grupos", icon: "◉" },
   { href: "/historial", label: "Historial", icon: "◷" },
+  { href: "/integraciones/funnelchat", label: "Integraciones", icon: "↔", adminOnly: true },
   { href: "/lineas", label: "Líneas", icon: "◆", adminOnly: true },
 ];
 

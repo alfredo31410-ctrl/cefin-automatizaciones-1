@@ -16,17 +16,23 @@ import type { FunnelchatRoutesOptions } from "./http/funnelchat-routes.js";
 async function main(): Promise<void> {
   const environment = readEnvironment();
   const connection = createDatabaseConnection(environment.DATABASE_URL);
-  let funnelchat: FunnelchatRoutesOptions | undefined;
+  const appRepository = new PostgresAppRepository(connection.db);
+  const messagingRepository = new PostgresMessagingRepository(connection.db);
+  const funnelchat: FunnelchatRoutesOptions = {
+    connections: {
+      getLine: (id) => appRepository.getLine(id),
+      listConnections: (lineId) => messagingRepository.listConnections(lineId),
+    },
+  };
   if (environment.FUNNELCHAT_API_ENABLED) {
-    const repository = new PostgresMessagingRepository(connection.db);
     const discovery = createFunnelchatGroupDiscovery(environment.FUNNELCHAT_API_KEY);
-    funnelchat = {
-      discovery,
-      previewService: new FunnelchatGroupSyncPreviewService(repository, discovery),
-      syncService: environment.FUNNELCHAT_GROUP_SYNC_WRITE_ENABLED
-        ? new FunnelchatGroupSyncService(repository, createFunnelchatApiTransportFromEnv(environment.FUNNELCHAT_API_KEY))
-        : undefined,
-    };
+    funnelchat.discovery = discovery;
+    funnelchat.previewService = new FunnelchatGroupSyncPreviewService(messagingRepository, discovery);
+    if (environment.FUNNELCHAT_GROUP_SYNC_WRITE_ENABLED) {
+      funnelchat.syncService = new FunnelchatGroupSyncService(
+        messagingRepository, createFunnelchatApiTransportFromEnv(environment.FUNNELCHAT_API_KEY),
+      );
+    }
   }
   const allowedOrigins = parseAllowedOrigins(environment.APP_ORIGIN);
   const frontendOrigin = allowedOrigins[0] ?? "http://localhost:3000";
@@ -56,7 +62,7 @@ async function main(): Promise<void> {
     };
   }
   const app = await buildApp({
-    repository: new PostgresAppRepository(connection.db),
+    repository: appRepository,
     healthCheck: connection.healthCheck,
     allowedOrigins,
     sessionTtlHours: environment.SESSION_TTL_HOURS,
