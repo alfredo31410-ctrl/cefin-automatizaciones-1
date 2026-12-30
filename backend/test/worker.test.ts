@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { readWorkerEnvironment } from "../src/config/env.js";
+import { FunnelchatMessagingProvider } from "../src/messaging/funnelchat/messaging-provider.js";
 import { MockMessagingProvider } from "../src/messaging/mock-messaging-provider.js";
 import type {
   AutomationStatus,
@@ -11,12 +12,16 @@ import type {
 } from "../src/domain/types.js";
 import type { DeliveryResultUpdate, EnsureDeliveryAttemptInput } from "../src/messaging/types.js";
 import type { MessagingProvider } from "../src/messaging/provider.js";
+import { configureFunnelchatQaDelivery, reconcileFunnelchatQaDelivery } from "../src/worker/funnelchat-qa.js";
 import type { WorkerLogger } from "../src/worker/logger.js";
 import { PollingWorker } from "../src/worker/polling-worker.js";
 import { TriggerProcessor } from "../src/worker/trigger-processor.js";
 import type { ClaimedTrigger, DeliveryContext, WorkerRepository } from "../src/worker/types.js";
 
-const silentLogger: WorkerLogger = { info: vi.fn(), error: vi.fn() };
+import { qaActionId, qaDeviceId, qaGroupUid, qaMessageId, qaMetadataDeviceId, qaRegisteredGroupId, stubQaSdk } from "./funnelchat-qa-sdk-stub.js";
+
+const workerInfo = vi.fn();
+const silentLogger: WorkerLogger = { info: workerInfo, error: vi.fn() };
 const NOW = new Date("2026-10-06T16:00:00.000Z");
 
 interface MemoryJob {
@@ -92,7 +97,7 @@ class InMemoryWorkerRepository implements WorkerRepository {
     const attempt = this.attempts.find(({ id }) => id === attemptId);
     if (!attempt) return;
     this.updateAttempt(attempt, status, update, recordedAt);
-    attempt.acceptedAt = recordedAt;
+    if (status === "ACCEPTED") attempt.acceptedAt = recordedAt;
     this.events.push({ event: `DELIVERY_${status}`, triggerId: attempt.triggerId! });
   }
 
@@ -474,5 +479,194 @@ describe("Worker V2.2", () => {
     release();
     await running;
     expect(stopped).toBe(true);
+  });
+});
+
+function qaJob() {
+  const lineId = randomUUID();
+  const connectionId = randomUUID();
+  const target: GroupRecord = {
+    ...group(lineId),
+    messagingConnectionId: connectionId,
+    providerDeviceId: qaDeviceId,
+    providerGroupId: qaRegisteredGroupId,
+    providerGroupUid: qaGroupUid,
+  };
+  const { context } = job({ lineId, groups: [target] });
+  context.trigger.attachmentMetadata = null;
+  context.messagingConnection = {
+    id: connectionId, lineId, provider: "FUNNELCHAT", externalAccountId: null,
+    externalDeviceId: qaDeviceId, connectionType: "QR", status: "ACTIVE",
+    authorizationStatus: "UNAUTHORIZED", credentialReference: null, metadata: null,
+    createdAt: NOW, updatedAt: NOW,
+  };
+  const approval = {
+    triggerId: context.trigger.id, lineId, groupId: target.id, connectionId, deviceId: qaDeviceId,
+    metadataDeviceId: qaMetadataDeviceId, groupUid: qaGroupUid, registeredGroupId: qaRegisteredGroupId, text: context.trigger.content,
+  };
+  const input = {
+    triggerId: approval.triggerId, automationId: context.automation.id, lineId,
+    idempotencyKey: "fixture", groups: [target], messagingConnection: context.messagingConnection,
+    content: approval.text, attachmentMetadata: null,
+  };
+  return { context, approval, input };
+}
+
+describe("Entrega QA Funnelchat", () => {
+  const qaUrl = "postgresql://cefin_qa:fixture@127.0.0.1:5433/cefin_automatizaciones_qa";
+
+  it("requiere activación explícita, aprobación y PostgreSQL QA local", () => {
+    const { approval } = qaJob();
+    const source = {
+      FUNNELCHAT_QA_DELIVERY_ENABLED: "true",
+      FUNNELCHAT_QA_DELIVERY_API_KEY: "fixture",
+      FUNNELCHAT_QA_DELIVERY_APPROVAL: JSON.stringify(approval),
+    };
+    expect(configureFunnelchatQaDelivery(qaUrl, "development", {})).toBeNull();
+    expect(configureFunnelchatQaDelivery(qaUrl, "development", { ...source, FUNNELCHAT_QA_DELIVERY_ENABLED: "false" })).toBeNull();
+    expect(() => configureFunnelchatQaDelivery(qaUrl, "production", source)).toThrow("FUNNELCHAT_QA_DATABASE_REQUIRED");
+    expect(() => configureFunnelchatQaDelivery(qaUrl + "?host=elsewhere", "development", source)).toThrow("FUNNELCHAT_QA_DATABASE_REQUIRED");
+    expect(() => configureFunnelchatQaDelivery(qaUrl, "development", { ...source, FUNNELCHAT_QA_DELIVERY_APPROVAL: "{}" })).toThrow("FUNNELCHAT_QA_APPROVAL_REQUIRED");
+    for (const metadataDeviceId of [undefined, qaDeviceId, "0", "-5", "1.5", 12345]) {
+      expect(() => configureFunnelchatQaDelivery(qaUrl, "development", {
+        ...source, FUNNELCHAT_QA_DELIVERY_APPROVAL: JSON.stringify({ ...approval, metadataDeviceId }),
+      })).toThrow("FUNNELCHAT_QA_APPROVAL_REQUIRED");
+    }
+    expect(configureFunnelchatQaDelivery(qaUrl, "development", source)?.approval).toEqual(approval);
+  });
+
+  it.each(["otro grupo", "otra línea", "otro dispositivo", "otra conexión", "multigrupo", "texto editado", "adjunto"])(
+    "bloquea %s antes de la primera petición", async (variant) => {
+      const { approval, input } = qaJob();
+      const target = input.groups[0];
+      if (variant === "otro grupo") target.providerGroupUid = "120363000000000002@g.us";
+      if (variant === "otra línea") input.lineId = randomUUID();
+      if (variant === "otro dispositivo") target.providerDeviceId = "dev_other";
+      if (variant === "otra conexión") input.messagingConnection = { ...input.messagingConnection, status: "INACTIVE" };
+      if (variant === "multigrupo") input.groups.push(group());
+      if (variant === "texto editado") input.content += " editado";
+
+      const sdk = stubQaSdk();
+      const provider = new FunnelchatMessagingProvider(sdk.client, approval);
+      const result = await provider.sendMessage({
+        ...input, attachmentMetadata: variant === "adjunto" ? { name: "fixture" } : null,
+      });
+      expect(result).toEqual({ status: "FAILED", errorCode: "FUNNELCHAT_TARGET_NOT_APPROVED", metadata: { stage: "approval" } });
+      expect(sdk.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [{ notAdmin: true }, "FUNNELCHAT_QR_ADMIN_REQUIRED"],
+    [{ wrongDevice: true }, "FUNNELCHAT_DEVICE_NOT_ELIGIBLE"],
+    [{ wrongRegistration: true }, "FUNNELCHAT_REGISTRATION_MISMATCH"],
+  ] as const)("bloquea el POST cuando el preflight devuelve %j", async (stub, code) => {
+    const { approval, input } = qaJob();
+    const sdk = stubQaSdk(stub);
+    await expect(new FunnelchatMessagingProvider(sdk.client, approval).sendMessage(input))
+      .resolves.toMatchObject({ status: "FAILED", errorCode: code });
+    expect(sdk.posts()).toHaveLength(0);
+  });
+
+  it.each([
+    [{ sendStatus: 403 }, "FUNNELCHAT_PERMISSION_DENIED"],
+    [{ sendStatus: 422 }, "FUNNELCHAT_REQUEST_REJECTED"],
+    [{ sendStatus: 429 }, "FUNNELCHAT_REQUEST_REJECTED"],
+    [{ sendStatus: 503 }, "FUNNELCHAT_SUBMISSION_OUTCOME_UNKNOWN"],
+    [{ disconnectOnSubmit: true }, "FUNNELCHAT_SUBMISSION_OUTCOME_UNKNOWN"],
+  ] as const)("registra rechazo o incertidumbre para %j sin repetir el POST", async (stub, code) => {
+    const { approval, input } = qaJob();
+    const sdk = stubQaSdk(stub);
+    await expect(new FunnelchatMessagingProvider(sdk.client, approval).sendMessage(input))
+      .resolves.toMatchObject({ status: "FAILED", errorCode: code, metadata: { stage: "submit" } });
+    expect(sdk.posts()).toHaveLength(1);
+  });
+
+  it("persiste solo los datos seguros del 422 de metadata y no envía", async () => {
+    const { approval, context } = qaJob();
+    const repository = new InMemoryWorkerRepository([{ context }]);
+    const sdk = stubQaSdk({ metadataRejected: true });
+    await processor(repository, new FunnelchatMessagingProvider(sdk.client, approval)).runOnce(1);
+
+    expect(context.trigger.status).toBe("FAILED");
+    expect(repository.attempts[0]).toMatchObject({
+      status: "FAILED", errorCode: "FUNNELCHAT_PREFLIGHT_FAILED", providerJobId: null,
+    });
+    expect(repository.attempts[0].metadata).toEqual({
+      stage: "metadata", httpStatus: 422, providerCode: "validation_failed",
+      requestId: "req_fixture_422", validationFields: { device_id: ["validation.integer"] },
+    });
+    expect(sdk.posts()).toHaveLength(0);
+    expect(sdk.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["completed", "SENT", null],
+    ["failed", "FAILED", "FUNNELCHAT_ACTION_FAILED"],
+    ["mismatch", "FAILED", "FUNNELCHAT_ACTION_UNVERIFIED"],
+    ["missing-message", "FAILED", "FUNNELCHAT_ACTION_UNVERIFIED"],
+  ] as const)("persiste aceptación, continúa running y reconcilia %s sin duplicados", async (action, finalStatus, errorCode) => {
+    const { approval, context } = qaJob();
+    const repository = new InMemoryWorkerRepository([{ context }]);
+    const sdk = stubQaSdk({ actions: ["running", action] });
+    const provider = new FunnelchatMessagingProvider(sdk.client, approval);
+    await processor(repository, provider).runOnce(1);
+
+    const attempt = repository.attempts[0];
+    expect(attempt).toMatchObject({ status: "ACCEPTED", providerJobId: qaActionId, rawProviderStatus: "queued" });
+    expect(context.trigger.status).toBe("PROCESSING");
+    const [url, request] = sdk.posts()[0];
+    expect(decodeURIComponent(url.pathname)).toBe("/api/v1/groups/" + qaGroupUid + "/messages");
+    expect(request?.body).toBe(JSON.stringify({ device_id: qaDeviceId, type: "text", text: approval.text }));
+    const metadataRequest = sdk.fetch.mock.calls[1][0];
+    expect(Object.fromEntries(metadataRequest.searchParams)).toEqual({
+      device_id: qaMetadataDeviceId, group_uid: qaGroupUid, type: "groups",
+    });
+
+    const restoredProvider = new FunnelchatMessagingProvider(sdk.client, approval);
+    const reconciliationRepository = Object.assign(repository, {
+      takeFunnelchatQaCheck: async () => attempt,
+    });
+    await reconcileFunnelchatQaDelivery(reconciliationRepository, restoredProvider, () => new Date(NOW.getTime() + 15_000));
+    expect(attempt).toMatchObject({ status: "PENDING", rawProviderStatus: "running" });
+    expect(context.trigger.status).toBe("PROCESSING");
+
+    await reconcileFunnelchatQaDelivery(reconciliationRepository, restoredProvider, () => new Date(NOW.getTime() + 30_000));
+    expect(attempt).toMatchObject({
+      providerJobId: qaActionId,
+      providerResourceId: finalStatus === "SENT" ? qaMessageId : null,
+      errorCode,
+    });
+    expect(context.trigger.status).toBe(finalStatus);
+    const logEntries = JSON.stringify(workerInfo.mock.calls);
+    expect(logEntries).not.toContain(approval.text);
+    expect(logEntries).not.toContain("fixture-key");
+
+    // Simulate the scheduler replaying the same logical trigger.
+    context.trigger.status = "PENDING";
+    await processor(repository, restoredProvider).runOnce(1);
+    expect(repository.attempts).toHaveLength(1);
+    expect(sdk.posts()).toHaveLength(1);
+  });
+
+  it.each(["ACCEPTED", "SUBMITTING"] as const)("cierra %s tras el plazo sin otro envío ni lectura remota", async (status) => {
+    const { approval, context } = qaJob();
+    const repository = new InMemoryWorkerRepository([{ context }]);
+    const sdk = stubQaSdk();
+    const provider = new FunnelchatMessagingProvider(sdk.client, approval);
+    await processor(repository, provider).runOnce(1);
+    const attempt = repository.attempts[0];
+    attempt.status = status;
+    if (status === "SUBMITTING") {
+      attempt.providerJobId = null;
+      attempt.acceptedAt = null;
+    }
+    await reconcileFunnelchatQaDelivery(
+      Object.assign(repository, { takeFunnelchatQaCheck: async () => attempt }),
+      provider, () => new Date(NOW.getTime() + 300_000),
+    );
+    expect(attempt.errorCode).toBe(status === "ACCEPTED" ? "FUNNELCHAT_ACTION_TIMEOUT" : "FUNNELCHAT_SUBMISSION_OUTCOME_UNKNOWN");
+    expect(context.trigger.status).toBe("FAILED");
+    expect(sdk.fetch).toHaveBeenCalledTimes(4);
   });
 });

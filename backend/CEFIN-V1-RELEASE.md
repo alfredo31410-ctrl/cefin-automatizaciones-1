@@ -1,0 +1,9 @@
+# CEFIN V1 · Checklist de publicación posterior a aprobación
+
+1. En el entorno elegido, verifica API, frontend y versiones. Confirma que no hay entregas pendientes o inciertas. Detén los workers y respalda PostgreSQL. Anota la huella de los intentos existentes.
+2. Mantén entrega E.1/E.2, D.4, vínculo selectivo, sync y MCP apagados. Separa la clave de lectura del mapa de envío. La API puede usar `FUNNELCHAT_PILOT_CONFIRMATION_CONNECTIONS` para verificar administración con lectura. El worker obtiene la clave de envío exclusivamente de `FUNNELCHAT_PILOT_CONNECTIONS`. Verifica en Funnelchat los permisos de cada clave.
+3. Comprueba el journal y aplica solo las migraciones aditivas pendientes, de 0004 a 0006 según el entorno. Verifica las tablas nuevas y la huella histórica antes de habilitar servicios.
+4. En Railway actualiza la API con el backend compilado. Deja el worker detenido hasta una ventana de entrega aprobada. En Vercel configura la URL de la API y publica el frontend compatible. Comprueba health, login, permisos por línea, vista previa y un borrador de dos destinos con dos horarios. Habilita vínculo solo durante la operación aprobada de alta local.
+5. Para revertir, apaga los flags de escritura y detén workers. Revisa cualquier acción ya aceptada antes de considerar un reenvío. Revierte API y frontend juntos a una versión compatible con las tareas persistidas. Conserva las migraciones aditivas y el historial. Si el binario anterior ignora `multi_pilot`, mantén su worker detenido. Restaura un respaldo solo después de revisar qué escrituras posteriores se perderían.
+
+El vínculo opera sobre un lote explícito de hasta 10 grupos registrados. La aprobación de WhatsApp se revisa en lotes de hasta dos y devuelve un resultado por grupo. La confirmación de pertenencia y la aprobación de envío son pasos separados.

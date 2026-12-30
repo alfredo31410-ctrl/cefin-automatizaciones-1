@@ -16,11 +16,13 @@ import {
   registerPublicMcpOAuthRoutes,
   type McpOAuthRouteOptions,
 } from "./http/mcp-oauth-routes.js";
+import { registerPilotRoutes, type PilotRoutesOptions } from "./http/pilot-routes.js";
 import { registerApiRoutes } from "./http/routes.js";
 import type { AppRepository } from "./repositories/app-repository.js";
 import type { AuthRepository } from "./repositories/auth-repository.js";
 
 interface BuildAppOptions {
+  pilot?: PilotRoutesOptions;
   repository: AppRepository & AuthRepository;
   healthCheck: () => Promise<void>;
   allowedOrigins: string[];
@@ -128,7 +130,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         );
       });
 
-      registerApiRoutes(protectedApi, options.repository);
+      registerApiRoutes(protectedApi, options.repository, options.pilot);
+      if (options.pilot) registerPilotRoutes(protectedApi, options.pilot);
       if (options.mcpOAuth) registerProtectedMcpOAuthRoutes(protectedApi, options.mcpOAuth);
       if (options.funnelchat) {
         registerFunnelchatRoutes(protectedApi, options.funnelchat);

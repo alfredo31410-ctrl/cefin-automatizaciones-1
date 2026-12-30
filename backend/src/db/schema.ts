@@ -22,6 +22,7 @@ import {
   type McpAuthorizationStatus,
   type MessagingConnectionStatus,
   type MessagingConnectionType,
+  type PilotTarget,
   TRIGGER_STATUSES,
   USER_LINE_ROLES,
 } from "../domain/types.js";
@@ -161,6 +162,28 @@ export const groups = pgTable("groups", {
   check("groups_member_count_non_negative", sql`${table.memberCount} is null or ${table.memberCount} >= 0`),
 ]);
 
+export const operationalGroupAssignments = pgTable("operational_group_assignments", {
+  groupId: uuid("group_id").primaryKey(),
+  lineId: uuid("line_id").notNull(),
+  connectionId: uuid("connection_id").notNull().references(() => messagingConnections.id),
+  canonicalUid: varchar("canonical_uid", { length: 30 }).notNull().unique(),
+  confirmedBy: uuid("confirmed_by").references(() => users.id, { onDelete: "set null" }),
+  confirmedAt: timestamp("confirmed_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  foreignKey({ columns: [table.groupId, table.lineId], foreignColumns: [groups.id, groups.lineId], name: "operational_group_assignments_group_line_fk" }),
+]);
+
+export const pilotGroupApprovals = pgTable("pilot_group_approvals", {
+  groupId: uuid("group_id").primaryKey(),
+  lineId: uuid("line_id").notNull(),
+  canonicalUid: varchar("canonical_uid", { length: 30 }).notNull().unique(),
+  target: jsonb("target").$type<PilotTarget>().notNull(),
+  confirmedBy: uuid("confirmed_by").references(() => users.id, { onDelete: "set null" }),
+  confirmedAt: timestamp("confirmed_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  foreignKey({ columns: [table.groupId, table.lineId], foreignColumns: [groups.id, groups.lineId], name: "pilot_group_approvals_group_line_fk" }),
+]);
+
 export const automations = pgTable("automations", {
   id: uuid("id").primaryKey().defaultRandom(),
   lineId: uuid("line_id").notNull().references(() => lines.id, { onDelete: "restrict" }),
@@ -171,6 +194,8 @@ export const automations = pgTable("automations", {
   activatedAt: timestamp("activated_at", { withTimezone: true }),
   finishedAt: timestamp("finished_at", { withTimezone: true }),
   resumeStatus: automationStatusEnum("resume_status"),
+  pilotTarget: jsonb("pilot_target").$type<PilotTarget>(),
+  multiPilot: boolean("multi_pilot").notNull().default(false),
   ...timestamps,
 }, (table) => [
   unique("automations_id_line_id_unique").on(table.id, table.lineId),
@@ -215,6 +240,8 @@ export const deliveryAttempts = pgTable("delivery_attempts", {
   triggerId: uuid("trigger_id").references(() => triggers.id, { onDelete: "set null" }),
   provider: varchar("provider", { length: 50 }).notNull(),
   messagingConnectionId: uuid("messaging_connection_id").references(() => messagingConnections.id, { onDelete: "set null" }),
+  groupId: uuid("group_id").references(() => groups.id),
+  target: jsonb("target").$type<PilotTarget>(),
   providerResourceId: varchar("provider_resource_id", { length: 255 }),
   providerJobId: varchar("provider_job_id", { length: 255 }),
   status: varchar("status", { length: 50 }).$type<DeliveryStatus>().notNull().default("CREATED"),
@@ -231,10 +258,18 @@ export const deliveryAttempts = pgTable("delivery_attempts", {
   lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
 }, (table) => [
   index("delivery_attempts_trigger_id_idx").on(table.triggerId),
+  unique("delivery_attempts_destination_unique").on(table.triggerId, table.groupId, table.provider, table.attempt),
+  index("delivery_attempts_destination_queue_idx").on(table.status, table.updatedAt).where(sql`${table.groupId} is not null`),
+  check("delivery_attempts_target_pair", sql`(${table.groupId} is null) = (${table.target} is null)`),
   index("delivery_attempts_connection_id_idx").on(table.messagingConnectionId),
   index("delivery_attempts_status_idx").on(table.status),
   check("delivery_attempts_attempt_positive", sql`${table.attempt} > 0`),
 ]);
+
+export const pilotDeviceLimits = pgTable("pilot_device_limits", {
+  deviceId: varchar("device_id", { length: 255 }).primaryKey(),
+  nextAt: timestamp("next_at", { withTimezone: true }).notNull(),
+});
 
 export const eventLogs = pgTable("event_logs", {
   id: uuid("id").primaryKey().defaultRandom(),

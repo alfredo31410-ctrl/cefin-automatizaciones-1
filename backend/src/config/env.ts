@@ -22,6 +22,7 @@ const environmentSchema = z
       .default("false")
       .transform((value) => value === "true"),
     FUNNELCHAT_API_KEY: z.string().trim().optional().or(z.literal("")),
+    FUNNELCHAT_OPERATIONAL_LINK_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
     FUNNELCHAT_GROUP_SYNC_WRITE_ENABLED: z
       .enum(["true", "false"])
       .default("false")
@@ -74,6 +75,10 @@ const environmentSchema = z
     MCP_OAUTH_ALLOWED_ISSUERS: z.string().trim().default(""),
   })
   .superRefine((value, context) => {
+    if (value.FUNNELCHAT_OPERATIONAL_LINK_ENABLED && (!value.FUNNELCHAT_API_ENABLED || value.FUNNELCHAT_GROUP_SYNC_WRITE_ENABLED)) {
+      context.addIssue({ code: "custom", path: ["FUNNELCHAT_OPERATIONAL_LINK_ENABLED"],
+        message: "El vínculo requiere la API de lectura y el sync masivo deshabilitado" });
+    }
     if (value.FUNNELCHAT_MCP_ENABLED) {
       for (const key of [
         "FUNNELCHAT_MCP_URL",

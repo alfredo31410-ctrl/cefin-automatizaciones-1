@@ -7,6 +7,7 @@ import { EmptyState, LinePill, LoadingState, PageHeader } from "@/components/ui"
 import {
   ApiError, apiClient, type GroupPreview, type MessagingConnection, type MessagingConnectionsResponse,
 } from "@/lib/api/client";
+import { OperationalGroupCatalog } from "./operational-catalog";
 import { PreviewResults } from "./preview-results";
 import styles from "./funnelchat.module.css";
 
@@ -37,7 +38,7 @@ export default function FunnelchatPage() {
   return <div className="page">
     <PageHeader title="Integraciones · Funnelchat" action={false} />
     {selectedLine && <LinePill name={selectedLine.name} />}
-    <p className={styles.notice}>Vista previa · Ningún cambio será aplicado</p>
+    <p className={styles.notice}>La vista previa consulta Funnelchat. El vínculo selectivo confirma un solo grupo en el directorio local.</p>
     {loading ? <LoadingState /> : !isAdmin
       ? <EmptyState title="Acceso restringido" description="Esta integración está disponible para administradores." />
       : !selectedLine || !selectedLineId
@@ -48,6 +49,7 @@ export default function FunnelchatPage() {
 
 function LineConnections({ lineId }: { lineId: string }) {
   const router = useRouter();
+  const { user } = useApp();
   const [response, setResponse] = useState<MessagingConnectionsResponse>();
   const [failure, setFailure] = useState<{ message: string; restricted: boolean }>();
   const [attempt, setAttempt] = useState(0);
@@ -90,6 +92,9 @@ function LineConnections({ lineId }: { lineId: string }) {
       </select>
     </label>}
     <ConnectionPreview key={connection.id} connection={connection} enabled={response.capabilities.funnelchatPreview} />
+    {response.capabilities.operationalCatalog && connection.status === "ACTIVE" &&
+      user?.lineAccess.some((access) => access.lineId === connection.lineId && access.role === "ADMIN") &&
+      <OperationalGroupCatalog key={connection.id} connectionId={connection.id} />}
   </div>;
 }
 

@@ -19,6 +19,10 @@ export function requireGlobalAdmin(user: AuthenticatedUser): void {
 
 export function requireLineRole(user: AuthenticatedUser, lineId: string, minimumRole: UserLineRole): void {
   if (isGlobalAdmin(user)) return;
+  requireExplicitLineRole(user, lineId, minimumRole);
+}
+
+export function requireExplicitLineRole(user: AuthenticatedUser, lineId: string, minimumRole: UserLineRole): void {
   const access = user.lineAccess.find((item) => item.lineId === lineId);
   if (!access) throw new AppError(404, "RESOURCE_NOT_FOUND", "Recurso no encontrado");
   if (ROLE_LEVEL[access.role] < ROLE_LEVEL[minimumRole]) {

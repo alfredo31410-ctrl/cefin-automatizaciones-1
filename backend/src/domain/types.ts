@@ -16,7 +16,7 @@ export type McpAuthorizationStatus = (typeof MCP_AUTHORIZATION_STATUSES)[number]
 export const MESSAGING_CONNECTION_TYPES = ["QR", "CLOUD_API", "OTHER"] as const;
 export type MessagingConnectionType = (typeof MESSAGING_CONNECTION_TYPES)[number];
 
-export const DELIVERY_STATUSES = ["CREATED", "SUBMITTING", "ACCEPTED", "PENDING", "COMPLETED", "FAILED"] as const;
+export const DELIVERY_STATUSES = ["CREATED", "SUBMITTING", "ACCEPTED", "PENDING", "COMPLETED", "FAILED", "CANCELLED"] as const;
 export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
 
 export const USER_LINE_ROLES = ["ADMIN", "OPERATOR", "VIEWER"] as const;
@@ -97,6 +97,8 @@ export interface MessagingConnectionRecord {
 }
 
 export interface TriggerRecord {
+  delivery?: { status: DeliveryStatus; errorCode: string | null; actionId: string | null };
+  deliveries?: { groupId: string; status: DeliveryStatus; errorCode: string | null; actionId: string | null }[];
   id: string;
   automationId: string;
   content: string;
@@ -107,7 +109,19 @@ export interface TriggerRecord {
   updatedAt: Date;
 }
 
+export interface PilotTarget {
+  groupId: string;
+  lineId: string;
+  connectionId: string;
+  deviceId: string;
+  metadataDeviceId: string;
+  groupUid: string;
+  registeredGroupId: string;
+}
+
 export interface AutomationRecord {
+  multiPilot?: boolean;
+  pilotTarget?: PilotTarget | null;
   id: string;
   lineId: string;
   name: string;
@@ -171,6 +185,8 @@ export interface TriggerInput {
 }
 
 export interface AutomationWrite {
+  pilotTargets?: PilotTarget[];
+  pilotTarget?: PilotTarget;
   id?: string;
   lineId: string;
   name: string;

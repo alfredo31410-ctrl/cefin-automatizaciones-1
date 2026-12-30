@@ -176,22 +176,29 @@ interface PreviewDirectory {
   readGroupCatalog(deviceId: string | null): Promise<GroupCatalog>;
 }
 
+export async function readVerifiedGroupCatalog(
+  repository: Pick<PreviewRepository, "getConnection">, directory: PreviewDirectory, connectionId: string,
+) {
+  const connection = await repository.getConnection(connectionId);
+  if (!connection) throw new AppError(404, "MESSAGING_CONNECTION_NOT_FOUND", "No existe la conexión de mensajería");
+  if (connection.provider !== "FUNNELCHAT") {
+    throw new AppError(409, "MESSAGING_PROVIDER_NOT_SUPPORTED", "La conexión no pertenece a Funnelchat");
+  }
+  if (connection.status !== "ACTIVE") throw new AppError(409, "MESSAGING_CONNECTION_INACTIVE", "La conexión está inactiva");
+  if (!connection.externalDeviceId?.trim()) throw new AppError(409, "FUNNELCHAT_DEVICE_ID_REQUIRED", "La conexión no tiene dispositivo externo");
+  const catalog = await directory.readGroupCatalog(connection.externalDeviceId);
+  if (!catalog.deviceValidated || catalog.device.id !== connection.externalDeviceId.trim() ||
+      catalog.groups.some(({ queriedDeviceId }) => queriedDeviceId !== catalog.device.id)) {
+    throw new AppError(502, "FUNNELCHAT_INCOMPLETE_CATALOG", "El catálogo o su dispositivo no se pudieron verificar");
+  }
+  return { connection, catalog };
+}
+
 export class FunnelchatGroupSyncPreviewService {
   constructor(private readonly repository: PreviewRepository, private readonly directory: PreviewDirectory) {}
 
   async preview(connectionId: string) {
-    const connection = await this.repository.getConnection(connectionId);
-    if (!connection) throw new AppError(404, "MESSAGING_CONNECTION_NOT_FOUND", "No existe la conexión de mensajería");
-    if (connection.provider !== "FUNNELCHAT") {
-      throw new AppError(409, "MESSAGING_PROVIDER_NOT_SUPPORTED", "La conexión no pertenece a Funnelchat");
-    }
-    if (connection.status !== "ACTIVE") throw new AppError(409, "MESSAGING_CONNECTION_INACTIVE", "La conexión está inactiva");
-    if (!connection.externalDeviceId?.trim()) throw new AppError(409, "FUNNELCHAT_DEVICE_ID_REQUIRED", "La conexión no tiene dispositivo externo");
-    const catalog = await this.directory.readGroupCatalog(connection.externalDeviceId);
-    if (!catalog.deviceValidated || catalog.device.id !== connection.externalDeviceId.trim() ||
-        catalog.groups.some(({ queriedDeviceId }) => queriedDeviceId !== catalog.device.id)) {
-      throw new AppError(502, "FUNNELCHAT_INCOMPLETE_CATALOG", "El catálogo o su dispositivo no se pudieron verificar");
-    }
+    const { connection, catalog } = await readVerifiedGroupCatalog(this.repository, this.directory, connectionId);
     const local = await this.repository.listPreviewGroups(connection.lineId);
     const comparison = buildGroupSyncPreview(connection, catalog, local);
     return {

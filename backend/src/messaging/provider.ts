@@ -15,6 +15,7 @@ export interface SendMessageInput {
 }
 
 export interface SendMessageResult {
+  retryAfterMs?: number;
   status: DeliverySubmissionStatus;
   providerResourceId?: string;
   providerJobId?: string;

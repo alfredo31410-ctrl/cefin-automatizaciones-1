@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { AppError } from "../domain/errors.js";
 import type { AppDatabaseClient } from "../db/client.js";
-import { automationGroups, automations, eventLogs, groups, lines, messagingConnections } from "../db/schema.js";
+import { automationGroups, automations, eventLogs, groups, lines, messagingConnections, operationalGroupAssignments, pilotGroupApprovals } from "../db/schema.js";
 import type { ProvisioningStore, ProvisioningTransaction, ProvisionRequest } from "./connection-provisioning.js";
 import type { PreviewLocalGroup } from "./group-sync-preview.js";
 import type { MessagingConnectionRecord } from "../domain/types.js";
@@ -129,6 +130,16 @@ export class PostgresMessagingRepository implements MessagingRepository, Provisi
     syncedAt: Date,
   ): Promise<GroupSyncSummary> {
     return this.db.transaction(async (tx) => {
+      await tx.execute(sql`lock table ${groups} in share row exclusive mode`);
+      const [protectedGroup] = await tx.select({ id: groups.id }).from(groups)
+        .leftJoin(operationalGroupAssignments, eq(operationalGroupAssignments.groupId, groups.id))
+        .leftJoin(pilotGroupApprovals, eq(pilotGroupApprovals.groupId, groups.id))
+        .where(and(eq(groups.messagingConnectionId, connection.id), or(
+          ne(groups.lineId, connection.lineId),
+          sql`${operationalGroupAssignments.groupId} is not null`,
+          sql`${pilotGroupApprovals.groupId} is not null`,
+        ))).limit(1);
+      if (protectedGroup) throw new AppError(409, "FUNNELCHAT_SYNC_OWNERSHIP_PROTECTED", "La conexión tiene grupos con pertenencia protegida");
       const current = await tx.select({
         id: groups.id,
         providerGroupId: groups.providerGroupId,

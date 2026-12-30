@@ -11,6 +11,9 @@ import { createFunnelchatApiTransportFromEnv, createFunnelchatGroupDiscovery } f
 import { FunnelchatGroupSyncService } from "./messaging/funnelchat/group-sync-service.js";
 import { PostgresMessagingRepository } from "./messaging/postgres-messaging-repository.js";
 import { FunnelchatGroupSyncPreviewService } from "./messaging/group-sync-preview.js";
+import { readPilotDelivery } from "./messaging/funnelchat/pilot-config.js";
+import { PilotRepository } from "./messaging/funnelchat/pilot-repository.js";
+import { OperationalCatalogService } from "./messaging/operational-catalog-service.js";
 import type { FunnelchatRoutesOptions } from "./http/funnelchat-routes.js";
 
 async function main(): Promise<void> {
@@ -27,6 +30,9 @@ async function main(): Promise<void> {
   if (environment.FUNNELCHAT_API_ENABLED) {
     const discovery = createFunnelchatGroupDiscovery(environment.FUNNELCHAT_API_KEY);
     funnelchat.discovery = discovery;
+    funnelchat.operationalCatalog = new OperationalCatalogService(
+      connection.db, discovery, environment.FUNNELCHAT_OPERATIONAL_LINK_ENABLED,
+    );
     funnelchat.previewService = new FunnelchatGroupSyncPreviewService(messagingRepository, discovery);
     if (environment.FUNNELCHAT_GROUP_SYNC_WRITE_ENABLED) {
       funnelchat.syncService = new FunnelchatGroupSyncService(
@@ -71,6 +77,12 @@ async function main(): Promise<void> {
     onClose: connection.close,
     mcpOAuth,
     funnelchat,
+    pilot: {
+      repository: new PilotRepository(connection.db), config: readPilotDelivery(),
+      confirmationConfig: process.env.FUNNELCHAT_PILOT_CONFIRMATION_CONNECTIONS ? readPilotDelivery({
+        FUNNELCHAT_PILOT_CONNECTIONS: process.env.FUNNELCHAT_PILOT_CONFIRMATION_CONNECTIONS,
+      }) : undefined,
+    },
   });
 
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {

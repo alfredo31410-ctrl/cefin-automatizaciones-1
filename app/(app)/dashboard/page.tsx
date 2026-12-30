@@ -42,6 +42,6 @@ export default function DashboardPage() {
         <div className="card upcoming-list">{upcoming.length === 0 ? <p className="muted">No hay disparos próximos.</p> : upcoming.map((item, index) => <Link href={`/automatizaciones/${item.automation.id}`} className="upcoming-row" key={item.id}><span className="timeline-marker">{index + 1}</span><span className="upcoming-copy"><strong>{item.automation.name}</strong><small>{item.content}</small></span><span className="upcoming-time"><b>{formatDateTime(item.scheduledAt)}</b><small>{item.automation.groupIds.length} grupos</small></span></Link>)}</div>
       </section>
     </div>
-    <div className="simulation-notice"><span>ⓘ</span><div><strong>Estás trabajando en modo simulación</strong><p>Los estados y disparos de {selectedLine.name} se guardan en PostgreSQL. No se envían mensajes reales a WhatsApp.</p></div></div>
+    <div className="simulation-notice"><span>ⓘ</span><div><strong>Modo de entrega</strong><p>Consulta en cada automatización si sus disparos son simulados o están programados para WhatsApp real.</p></div></div>
   </div>;
 }

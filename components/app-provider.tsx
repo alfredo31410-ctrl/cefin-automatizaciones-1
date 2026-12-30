@@ -27,7 +27,7 @@ interface AppContextValue {
   createLine: (name: string) => Promise<string>;
   renameLine: (id: string, name: string) => Promise<void>;
   toggleLineActive: (id: string) => Promise<void>;
-  saveAutomation: (input: AutomationInput, options?: { id?: string; activate?: boolean }) => Promise<string>;
+  saveAutomation: (input: AutomationInput, options?: { id?: string; activate?: boolean; realRequestId?: string }) => Promise<string>;
   duplicateAutomation: (id: string) => Promise<string>;
   togglePause: (id: string) => Promise<void>;
   cancelAutomation: (id: string) => Promise<void>;
@@ -54,13 +54,14 @@ function mapGroup(group: ApiGroup): Group {
   };
 }
 
-function mapAutomation(automation: ApiAutomation): Automation {
+export function mapAutomation(automation: ApiAutomation): Automation {
   return {
     id: automation.id,
     lineId: automation.lineId,
     name: automation.name,
     type: automation.type,
     status: automation.status,
+    realDelivery: Boolean(automation.pilotTarget || automation.multiPilot),
     groupIds: automation.groupIds,
     triggers: automation.triggers.map((trigger) => ({
       id: trigger.id,
@@ -68,6 +69,8 @@ function mapAutomation(automation: ApiAutomation): Automation {
       content: trigger.content,
       scheduledAt: trigger.scheduledAt,
       status: trigger.status,
+      delivery: trigger.delivery,
+      deliveries: trigger.deliveries,
       attachment: attachmentFromMetadata(trigger.attachmentMetadata),
       createdAt: trigger.createdAt,
       updatedAt: trigger.updatedAt,
@@ -224,11 +227,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     await mutate(() => apiClient.updateLine(id, { active: !line.active }));
   }, [mutate]);
 
-  const saveAutomation = useCallback(async (input: AutomationInput, options?: { id?: string; activate?: boolean }) => {
+  const saveAutomation = useCallback(async (input: AutomationInput, options?: { id?: string; activate?: boolean; realRequestId?: string }) => {
     const lineId = selectedLineIdRef.current;
     const response = options?.id
       ? await mutate(() => apiClient.updateAutomation(options.id!, lineId, input, options.activate), lineId)
-      : await mutate(() => apiClient.createAutomation(lineId, input, options?.activate), lineId);
+      : await mutate(() => apiClient.createAutomation(lineId, input, options?.activate, options?.realRequestId), lineId);
     return response.data.id;
   }, [mutate]);
 

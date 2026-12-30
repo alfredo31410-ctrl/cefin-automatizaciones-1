@@ -5,6 +5,7 @@ import type {
   AutomationType,
   AutomationWrite,
   TriggerInput,
+  PilotTarget,
 } from "../domain/types.js";
 import type { AppRepository } from "../repositories/app-repository.js";
 
@@ -28,23 +29,25 @@ export interface AutomationPatch {
 export class AutomationService {
   constructor(private readonly repository: AppRepository) {}
 
-  async create(payload: AutomationPayload, actorId: string): Promise<AutomationRecord> {
+  async create(payload: AutomationPayload, actorId: string, pilot?: { id: string; target?: PilotTarget; targets?: PilotTarget[] }): Promise<AutomationRecord> {
     await this.assertLineAndGroups(payload.lineId, payload.groupIds);
     const status = this.initialStatus(payload.activate ?? false, payload.triggers);
     const now = new Date();
 
     return this.repository.createAutomation({
       ...payload,
+      ...(pilot ? { id: pilot.id, pilotTarget: pilot.target, pilotTargets: pilot.targets } : {}),
       createdBy: actorId,
       status,
       activatedAt: status === "ACTIVE" || status === "SCHEDULED" ? now : null,
-      event: "AUTOMATION_CREATED",
+      event: pilot ? "PILOT_AUTOMATION_SCHEDULED" : "AUTOMATION_CREATED",
       eventDescription: `Automatización “${payload.name}” creada`,
     });
   }
 
   async update(id: string, patch: AutomationPatch, actorId: string): Promise<AutomationRecord> {
     const current = await this.requireAutomation(id);
+    if (current.pilotTarget || current.multiPilot) throw new AppError(409, "PILOT_AUTOMATION_IMMUTABLE", "Cancela los disparos pendientes y crea una automatización nueva para cambiar un envío real");
     if (["COMPLETED", "CANCELLED"].includes(current.status)) {
       throw new AppError(409, "AUTOMATION_FINAL", "Una automatización finalizada o cancelada no se puede editar");
     }
@@ -135,7 +138,7 @@ export class AutomationService {
 
   async cancel(id: string, actorId: string): Promise<AutomationRecord> {
     const current = await this.requireAutomation(id);
-    if (current.status === "COMPLETED" || current.status === "CANCELLED") {
+    if (current.status === "COMPLETED" || current.status === "CANCELLED" || ((current.pilotTarget || current.multiPilot) && current.status === "ERROR")) {
       throw new AppError(409, "INVALID_STATUS_TRANSITION", "La automatización ya está finalizada o cancelada");
     }
 

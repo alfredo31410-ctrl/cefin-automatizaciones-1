@@ -37,6 +37,9 @@ export const createAutomationSchema = z.object({
   groupIds: z.array(z.uuid()).min(1).max(500),
   triggers: z.array(triggerSchema).min(1).max(500),
   activate: z.boolean().optional().default(false),
+  deliveryMode: z.enum(["SIMULATION", "REAL"]).optional(),
+  requestId: z.uuid().optional(),
+  pilotVersion: z.literal(2).optional(),
 }).strict();
 
 export const updateAutomationSchema = z.object({

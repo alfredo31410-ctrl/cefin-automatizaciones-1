@@ -50,7 +50,7 @@ function LoginForm() {
     <aside className="login-aside" aria-label="Información del producto">
       <div><span className="aside-pill">V2.1B</span><h2>Tu operación de mensajes, clara y en control.</h2><p>Diseña, programa y revisa automatizaciones desde un solo lugar.</p></div>
       <div className="aside-preview"><div className="preview-top"><span>Próximos disparos</span><small>Esta semana</small></div>{["Master IA — Venta", "Contabilidad Electrónica", "Estratega Fiscal"].map((item, index) => <div className="preview-row" key={item}><span className={`preview-icon preview-${index}`}>↗</span><span><strong>{item}</strong><small>{index + 2} grupos · {10 + index * 3}:00</small></span><b>{index === 0 ? "Hoy" : `Día ${index + 2}`}</b></div>)}</div>
-      <div className="no-send"><span>✓</span><p><strong>Entorno seguro de simulación</strong><br />Esta versión no realiza envíos reales de WhatsApp.</p></div>
+      <div className="no-send"><span>✓</span><p><strong>Simulación por defecto</strong><br />Los envíos reales requieren autorización y programación explícita.</p></div>
     </aside>
   </main>;
 }

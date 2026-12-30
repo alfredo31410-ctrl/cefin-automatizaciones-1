@@ -23,7 +23,25 @@ export interface ApiGroup {
   updatedAt: string;
 }
 
+export interface PilotGroup {
+  id: string;
+  name: string;
+  active: boolean;
+  confirmable: boolean;
+  confirmed: boolean;
+  ready: boolean;
+  confirmedAt?: string;
+}
+
+export interface DeliveryProgress {
+  status: "CREATED" | "SUBMITTING" | "ACCEPTED" | "PENDING" | "COMPLETED" | "FAILED" | "CANCELLED";
+  errorCode: string | null;
+  actionId: string | null;
+}
+
 export interface ApiTrigger {
+  delivery?: DeliveryProgress;
+  deliveries?: (DeliveryProgress & { groupId: string })[];
   id: string;
   automationId: string;
   content: string;
@@ -35,6 +53,8 @@ export interface ApiTrigger {
 }
 
 export interface ApiAutomation {
+  pilotTarget?: { groupId: string } | null;
+  multiPilot?: boolean;
   id: string;
   lineId: string;
   name: string;
@@ -72,7 +92,30 @@ export interface MessagingConnection {
 
 export interface MessagingConnectionsResponse {
   data: MessagingConnection[];
-  capabilities: { funnelchatPreview: boolean };
+  capabilities: { funnelchatPreview: boolean; operationalCatalog?: boolean };
+}
+
+export interface OperationalCatalog {
+  connectionId: string;
+  device: { alias: string | null; phoneLast4: string | null; connected: boolean | null };
+  complete: boolean;
+  warnings: string[];
+  linkingEnabled: boolean;
+  registeredOutsideDevice: number;
+  lines: { id: string; name: string; slug: string; active: boolean }[];
+  rows: {
+    uid: string;
+    name: string | null;
+    registration: PreviewRegistration;
+    parsed: { campaign: string; eventType: string; date: string | null; groupNumber: string; lineCode: string } | null;
+    status: "CONFLICT" | "OWNERSHIP_CONFLICT" | "CONFIRMED" | "SUGGESTED" | "REVIEW_REQUIRED" | "UNASSIGNED";
+    suggestedLineId: string | null;
+    assignedLineId: string | null;
+    assigned: boolean;
+    active: boolean | null;
+    whatsappConfirmed: boolean | null;
+    targetLineIds: string[];
+  }[];
 }
 
 export type PreviewClassification = "EXACT_MATCH" | "NEW" | "POSSIBLE_MATCH" | "CONFLICT" | "REMOTE_MISSING";
@@ -164,14 +207,42 @@ export const apiClient = {
   updateLine: (lineId: string, input: { name?: string; active?: boolean }) => apiFetch<{ data: Line }>(`/lines/${lineId}`, { method: "PATCH", body: JSON.stringify(input) }),
   listMessagingConnections: (lineId: string, signal?: AbortSignal) =>
     apiFetch<MessagingConnectionsResponse>(`/lines/${encodeURIComponent(lineId)}/messaging/connections`, { signal }),
+  previewOperationalGroups: (connectionId: string, signal?: AbortSignal) =>
+    apiFetch<{ data: OperationalCatalog }>(`/messaging/connections/${encodeURIComponent(connectionId)}/operational-catalog/preview`, {
+      method: "POST", signal,
+    }),
+  linkOperationalGroups: (connectionId: string, groups: { uid: string; name: string; lineId: string }[]) =>
+    apiFetch<{ data: { uid: string; groupId: string; result: "LINKED" | "EXISTING" }[] }>(
+      `/messaging/connections/${encodeURIComponent(connectionId)}/operational-catalog/link-selected`,
+      { method: "POST", body: JSON.stringify({ groups, confirmed: true }) },
+    ),
   previewFunnelchatGroups: (connectionId: string, signal?: AbortSignal) =>
     apiFetch<{ data: GroupPreview }>(`/messaging/connections/${encodeURIComponent(connectionId)}/sync-groups/preview`, {
       method: "POST", signal,
     }),
+  listPilotGroups: (lineId: string, signal?: AbortSignal) =>
+    apiFetch<{ data: PilotGroup[]; deliveryEnabled: boolean }>(`/lines/${lineId}/pilot/groups`, { signal }),
+  confirmSelectedPilotGroups: (lineId: string, groupIds: string[]) =>
+    apiFetch<{ data: ({ groupId: string; ok: true } | { groupId: string; ok: false; message: string })[] }>(
+      `/lines/${lineId}/pilot/groups/confirm-selected`, {
+        method: "POST", body: JSON.stringify({ groupIds, confirmed: true }),
+      }),
+  confirmPilotGroup: (lineId: string, groupId: string) =>
+    apiFetch<{ ok: true }>(`/lines/${lineId}/pilot/groups/${groupId}/confirm`, {
+      method: "POST", body: JSON.stringify({ confirmed: true }),
+    }),
+  getAutomation: (id: string, signal?: AbortSignal) =>
+    apiFetch<{ data: ApiAutomation }>(`/automations/${id}`, { signal }),
   listGroups: (lineId: string) => apiFetch<{ data: ApiGroup[] }>(`/lines/${lineId}/groups`),
   listAutomations: (lineId: string) => apiFetch<{ data: ApiAutomation[] }>(`/lines/${lineId}/automations`),
   listEvents: (lineId: string) => apiFetch<{ data: ApiEvent[] }>(`/lines/${lineId}/events`),
-  createAutomation: (lineId: string, input: AutomationInput, activate?: boolean) => apiFetch<{ data: ApiAutomation }>("/automations", { method: "POST", body: JSON.stringify(automationBody(lineId, input, activate)) }),
+  createAutomation: (lineId: string, input: AutomationInput, activate?: boolean, realRequestId?: string) =>
+    apiFetch<{ data: ApiAutomation }>("/automations", {
+      method: "POST", body: JSON.stringify({
+        ...automationBody(lineId, input, activate),
+        ...(realRequestId ? { deliveryMode: "REAL", requestId: realRequestId, pilotVersion: 2 } : {}),
+      }),
+    }),
   updateAutomation: (id: string, lineId: string, input: AutomationInput, activate?: boolean) => {
     const { lineId: _lineId, ...body } = automationBody(lineId, input, activate);
     void _lineId;

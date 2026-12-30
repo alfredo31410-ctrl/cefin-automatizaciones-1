@@ -39,6 +39,8 @@ export interface Attachment {
 }
 
 export interface Trigger {
+  delivery?: import("../api/client").DeliveryProgress;
+  deliveries?: (import("../api/client").DeliveryProgress & { groupId: string })[];
   id: string;
   automationId?: string;
   content: string;
@@ -50,6 +52,7 @@ export interface Trigger {
 }
 
 export interface Automation {
+  realDelivery?: boolean;
   id: string;
   lineId: string;
   name: string;

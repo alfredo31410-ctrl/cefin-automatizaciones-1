@@ -1,8 +1,9 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { AppDatabaseClient } from "../db/client.js";
 import {
   automationGroups,
   automations,
+  deliveryAttempts,
   eventLogs,
   groups,
   lines,
@@ -23,6 +24,7 @@ import type {
   TriggerRecord,
   UserRecord,
 } from "../domain/types.js";
+import { requireCurrentPilotTarget, samePilotTarget } from "../messaging/funnelchat/pilot-repository.js";
 import type { AppRepository, StatusTransition } from "./app-repository.js";
 import type { AuthRepository, CreateSessionInput } from "./auth-repository.js";
 
@@ -162,6 +164,8 @@ export class PostgresAppRepository implements AppRepository, AuthRepository {
   async createAutomation(input: AutomationWrite): Promise<AutomationRecord> {
     try {
       const id = await this.db.transaction(async (tx) => {
+        if (input.pilotTarget) await requireCurrentPilotTarget(tx, input.pilotTarget);
+        for (const target of input.pilotTargets ?? []) await requireCurrentPilotTarget(tx, target);
         const [row] = await tx.insert(automations).values({
           ...(input.id ? { id: input.id } : {}),
           lineId: input.lineId,
@@ -172,9 +176,32 @@ export class PostgresAppRepository implements AppRepository, AuthRepository {
           activatedAt: input.activatedAt ?? null,
           finishedAt: input.finishedAt ?? null,
           resumeStatus: input.resumeStatus ?? null,
-        }).returning({ id: automations.id });
+          pilotTarget: input.pilotTarget,
+          multiPilot: Boolean(input.pilotTargets),
+        }).onConflictDoNothing({ target: automations.id }).returning({ id: automations.id });
 
-        if (!row) throw new AppError(500, "INSERT_FAILED", "No se pudo crear la automatización");
+        if (!row) {
+          const target = input.pilotTarget;
+          if ((!target && !input.pilotTargets) || !input.id) throw new AppError(500, "INSERT_FAILED", "No se pudo crear la automatización");
+          const [existing] = await tx.select().from(automations).where(eq(automations.id, input.id));
+          const existingTriggers = await tx.select().from(triggers).where(eq(triggers.automationId, input.id))
+            .orderBy(asc(triggers.scheduledAt));
+          const schedules = (rows: Pick<TriggerRecord, "scheduledAt" | "content">[]) =>
+            JSON.stringify(rows.map(({ scheduledAt, content }) => JSON.stringify([+scheduledAt, content])).sort());
+          const matchesTarget = target
+            ? !!existing?.pilotTarget && samePilotTarget(existing.pilotTarget, target)
+            : existing?.multiPilot === true && (await Promise.all(existingTriggers.map(async (trigger) => {
+              const deliveries = await tx.select({ target: deliveryAttempts.target }).from(deliveryAttempts)
+                .where(and(eq(deliveryAttempts.triggerId, trigger.id), isNotNull(deliveryAttempts.groupId)));
+              return deliveries.length === input.pilotTargets?.length && deliveries.every(({ target }) =>
+                !!target && input.pilotTargets?.some((expected) => samePilotTarget(expected, target)));
+            }))).every(Boolean);
+          if (!existing || existing.lineId !== input.lineId || existing.createdBy !== input.createdBy || existing.name !== input.name ||
+              existing.type !== input.type || !matchesTarget || schedules(existingTriggers) !== schedules(input.triggers)) {
+            throw new AppError(409, "PILOT_REQUEST_CONFLICT", "La solicitud de programación ya se utilizó con otros datos");
+          }
+          return input.id;
+        }
 
         if (input.groupIds.length > 0) {
           await tx.insert(automationGroups).values(input.groupIds.map((groupId) => ({
@@ -185,14 +212,20 @@ export class PostgresAppRepository implements AppRepository, AuthRepository {
         }
 
         if (input.triggers.length > 0) {
-          await tx.insert(triggers).values(input.triggers.map((trigger) => ({
+          const inserted = await tx.insert(triggers).values(input.triggers.map((trigger) => ({
             ...(trigger.id ? { id: trigger.id } : {}),
             automationId: row.id,
             content: trigger.content,
             scheduledAt: trigger.scheduledAt,
             status: trigger.status ?? "PENDING",
             attachmentMetadata: trigger.attachmentMetadata ?? null,
-          })));
+          }))).returning({ id: triggers.id });
+          const targets = input.pilotTargets;
+          if (targets?.length) await tx.insert(deliveryAttempts).values(inserted.flatMap(({ id }) =>
+            targets.map((target) => ({
+              triggerId: id, groupId: target.groupId, messagingConnectionId: target.connectionId,
+              target, provider: "FUNNELCHAT", idempotencyKey: `trigger:${id}:group:${target.groupId}:funnelchat:1`,
+            }))));
         }
 
         await tx.insert(eventLogs).values({
@@ -286,6 +319,11 @@ export class PostgresAppRepository implements AppRepository, AuthRepository {
       if (!updated) throw new AppError(404, "AUTOMATION_NOT_FOUND", "Automatización no encontrada");
 
       if (input.cancelPendingTriggers) {
+        const pending = await tx.select({ id: triggers.id }).from(triggers).where(eq(triggers.automationId, id));
+        if (pending.length) await tx.update(deliveryAttempts).set({
+          status: "CANCELLED", completedAt: new Date(), updatedAt: new Date(),
+        }).where(and(inArray(deliveryAttempts.triggerId, pending.map(({ id }) => id)),
+          isNotNull(deliveryAttempts.groupId), eq(deliveryAttempts.status, "CREATED")));
         await tx.update(triggers).set({ status: "CANCELLED", updatedAt: new Date() }).where(and(
           eq(triggers.automationId, id),
           eq(triggers.status, "PENDING"),
@@ -387,7 +425,21 @@ export class PostgresAppRepository implements AppRepository, AuthRepository {
         .where(eq(automationGroups.automationId, row.id)).orderBy(asc(automationGroups.createdAt)),
       this.db.select().from(triggers).where(eq(triggers.automationId, row.id)).orderBy(asc(triggers.scheduledAt)),
     ]);
-    return mapAutomation(row, groupRows.map(({ groupId }) => groupId), triggerRows);
+    const result = mapAutomation(row, groupRows.map(({ groupId }) => groupId), triggerRows);
+    if ((row.pilotTarget || row.multiPilot) && triggerRows.length) {
+      const attempts = await this.db.select({
+        triggerId: deliveryAttempts.triggerId, groupId: deliveryAttempts.groupId, status: deliveryAttempts.status,
+        errorCode: deliveryAttempts.errorCode, actionId: deliveryAttempts.providerJobId,
+      }).from(deliveryAttempts).where(and(eq(deliveryAttempts.provider, "FUNNELCHAT"),
+        inArray(deliveryAttempts.triggerId, triggerRows.map(({ id }) => id))));
+      for (const trigger of result.triggers) {
+        const matches = attempts.filter((attempt) => attempt.triggerId === trigger.id);
+        if (row.multiPilot) trigger.deliveries = matches.flatMap(({ groupId, status, errorCode, actionId }) =>
+          groupId ? [{ groupId, status, errorCode, actionId }] : []);
+        else trigger.delivery = matches[0];
+      }
+    }
+    return result;
   }
 
   private async requireHydrated(id: string): Promise<AutomationRecord> {

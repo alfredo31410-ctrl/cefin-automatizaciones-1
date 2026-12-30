@@ -29,6 +29,27 @@
       "when": 1793650956064,
       "tag": "0003_new_mother_askani",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798569124533,
+      "tag": "0004_pilot_group_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798572194935,
+      "tag": "0005_pilot_destination_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798650167782,
+      "tag": "0006_operational_group_assignments",
+      "breakpoints": true
     }
   ]
 }

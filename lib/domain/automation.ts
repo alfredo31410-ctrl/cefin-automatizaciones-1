@@ -27,10 +27,11 @@ export function validateAutomation(input: AutomationInput): string[] {
   return errors;
 }
 
-export function getDuplicateSchedules(input: AutomationInput): string[] {
+export function getDuplicateSchedules(input: AutomationInput, exactText = false): string[] {
   const counts = new Map<string, number>();
   for (const trigger of input.triggers) {
-    if (trigger.scheduledAt) counts.set(trigger.scheduledAt, (counts.get(trigger.scheduledAt) ?? 0) + 1);
+    const key = exactText ? JSON.stringify([trigger.scheduledAt, trigger.content.trim()]) : trigger.scheduledAt;
+    if (trigger.scheduledAt) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return [...counts.entries()].filter(([, count]) => count > 1).map(([date]) => date);
 }
